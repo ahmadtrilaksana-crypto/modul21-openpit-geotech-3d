@@ -237,7 +237,7 @@ with tab1:
     show_arrow = c_opt3.checkbox("Panah Vektor Longsor", value=True)
     show_str = c_opt4.checkbox("Garis Jenjang (.STR)", value=True)
     show_roi_box = c_opt5.checkbox("Wireframe Solid ROI", value=True)
-    z_scale = c_opt6.slider("Z-Scale 3D:", 1.0, 3.0, 1.4, 0.2)
+    z_scale = c_opt6.slider("Z-Scale 3D (1.0 = Asli):", 1.0, 3.0, 1.0, 0.2)
 
     fig3d = go.Figure()
     gx, gy, z_dtm = roi_m["gx"], roi_m["gy"], roi_m["z_dtm"]
@@ -346,6 +346,12 @@ with tab1:
             name="3D Solid ROI Box",
         ))
 
+    rb_vis = roi_m["roi_box"]
+    span_vx = max(1.0, rb_vis["x_max"] - rb_vis["x_min"])
+    span_vy = max(1.0, rb_vis["y_max"] - rb_vis["y_min"])
+    span_vz = max(1.0, float(np.nanmax(vz_dtm) - np.nanmin(vz_dtm)))
+    max_vxy = max(span_vx, span_vy)
+
     fig3d.update_layout(
         height=620,
         margin=dict(l=0, r=0, t=10, b=0),
@@ -353,7 +359,11 @@ with tab1:
         scene=dict(
             xaxis_title="East (X)", yaxis_title="North (Y)", zaxis_title="Elevasi (Z)",
             aspectmode="manual",
-            aspectratio=dict(x=1.0, y=1.0, z=0.45 * z_scale),
+            aspectratio=dict(
+                x=span_vx / max_vxy,
+                y=span_vy / max_vxy,
+                z=max(0.08, (span_vz / max_vxy) * z_scale),
+            ),
             bgcolor="#0b1120",
         ),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0, font=dict(color="#e2e8f0")),
