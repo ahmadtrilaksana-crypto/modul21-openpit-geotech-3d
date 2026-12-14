@@ -161,6 +161,74 @@ def _parse_dxf_vertices(text: str):
     return np.asarray(verts, dtype=float)
 
 
+def parse_str_lines(raw_bytes: bytes) -> pd.DataFrame:
+    """Membaca file mining string (.str) beserta SegID untuk menggambar garis crest/toe/ramp 3D."""
+    text = raw_bytes.decode("utf-8", errors="ignore")
+    rows = []
+    seg_id = 0
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.replace(";", ",").split(",")]
+        if len(parts) < 4:
+            continue
+        try:
+            sid = int(float(parts[0]))
+            if sid == 0:
+                seg_id += 1
+                continue
+            c1, c2, c3 = float(parts[1]), float(parts[2]), float(parts[3])
+            if abs(c1) < 1e-6 and abs(c2) < 1e-6 and abs(c3) < 1e-6:
+                seg_id += 1
+                continue
+            if c1 > 1e6 and c2 < 1e6:
+                x, y, z = c2, c1, c3
+            elif c2 > 1e6 and c1 < 1e6:
+                x, y, z = c1, c2, c3
+            else:
+                x, y, z = c2, c1, c3
+            rows.append((seg_id, x, y, z))
+        except ValueError:
+            continue
+    return pd.DataFrame(rows, columns=["SegID", "X", "Y", "Z"])
+
+
+def clip_str_lines_to_roi(str_df: pd.DataFrame, roi_box: dict):
+    """Memotong polyline .str ke dalam 3D Solid ROI dan menyisipkan None antar segmen."""
+    if str_df is None or len(str_df) == 0:
+        return [], [], []
+    x0, x1 = float(roi_box["x_min"]), float(roi_box["x_max"])
+    y0, y1 = float(roi_box["y_min"]), float(roi_box["y_max"])
+    z0, z1 = float(roi_box["z_min"]), float(roi_box["z_max"])
+
+    in_roi = (
+        (str_df["X"] >= x0) & (str_df["X"] <= x1) &
+        (str_df["Y"] >= y0) & (str_df["Y"] <= y1) &
+        (str_df["Z"] >= z0) & (str_df["Z"] <= z1)
+    ).values
+
+    sids = str_df["SegID"].values
+    xs = str_df["X"].values
+    ys = str_df["Y"].values
+    zs = str_df["Z"].values
+
+    lx, ly, lz = [], [], []
+    prev_sid = None
+    prev_in = False
+    for i in range(len(xs)):
+        if in_roi[i]:
+            if prev_in and prev_sid != sids[i]:
+                lx.append(None); ly.append(None); lz.append(None)
+            lx.append(float(xs[i]))
+            ly.append(float(ys[i]))
+            lz.append(float(zs[i]))
+            prev_sid = sids[i]
+            prev_in = True
+        else:
+            if prev_in:
+                lx.append(None); ly.append(None); lz.append(None)
+            prev_in = False
+    return lx, ly, lz
+
+
 def _parse_str_dtm_vertices(text: str):
     """Membaca format mining string (.str) & digital terrain (.dtm): StringID, Y, X, Z."""
     verts = []
@@ -353,6 +421,18 @@ def prepare_roi_model(
     surf_pts_scaled = np.column_stack([gx.ravel(), gy.ravel(), (z_grid.ravel() - 1.5) * 2.0])
     _, surf_idx = bm_tree.query(surf_pts_scaled, k=1)
 
+    # High-res visual grid (105 x 105) agar jenjang & berm pit tampil tajam di 3D Viewer
+    vis_n = 105
+    v_xs = np.linspace(x0, x1, vis_n)
+    v_ys = np.linspace(y0, y1, vis_n)
+    vgx, vgy = np.meshgrid(v_xs, v_ys, indexing="xy")
+    vz_grid = griddata(pts_xy, z_vals, (vgx, vgy), method="linear")
+    if np.any(np.isnan(vz_grid)):
+        vz_near = griddata(pts_xy, z_vals, (vgx, vgy), method="nearest")
+        vz_grid = np.where(np.isnan(vz_grid), vz_near, vz_grid)
+    v_surf_pts = np.column_stack([vgx.ravel(), vgy.ravel(), (vz_grid.ravel() - 1.5) * 2.0])
+    _, v_surf_idx = bm_tree.query(v_surf_pts, k=1)
+
     return {
         "xs": xs,
         "ys": ys,
@@ -367,6 +447,11 @@ def prepare_roi_model(
         "bm_tree": bm_tree,
         "surf_lith": bm_clip["Litologi"].to_numpy(dtype=str)[surf_idx].reshape(gx.shape),
         "surf_rmr": bm_clip["RMR"].values[surf_idx].reshape(gx.shape),
+        "vis_gx": vgx,
+        "vis_gy": vgy,
+        "vis_z_dtm": vz_grid,
+        "vis_lith": bm_clip["Litologi"].to_numpy(dtype=str)[v_surf_idx].reshape(vgx.shape),
+        "vis_rmr": bm_clip["RMR"].values[v_surf_idx].reshape(vgx.shape),
     }
 
 
