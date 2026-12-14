@@ -629,6 +629,7 @@ def run_3d_lem_analysis(
 
     azimuths = np.arange(0, 360, azimuth_step)
     polar_rows = []
+    by_azimuth = {}
     hazard_sf = np.full_like(z_dtm, 30.0, dtype=float)
     best_global = None
 
@@ -666,6 +667,7 @@ def run_3d_lem_analysis(
                             best_az = res
 
         if best_az is not None:
+            by_azimuth[int(az)] = best_az
             polar_rows.append({
                 "Azimuth_deg": int(az),
                 "SF_Bishop_3D": best_az["sf_bishop"],
@@ -692,6 +694,7 @@ def run_3d_lem_analysis(
     polar_df = pd.DataFrame(polar_rows)
     return {
         "critical": best_global,
+        "by_azimuth": by_azimuth,
         "polar_df": polar_df,
         "hazard_sf": hazard_sf,
     }
