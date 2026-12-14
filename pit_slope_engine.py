@@ -459,6 +459,60 @@ def prepare_roi_model(
 # 3. 3D LIMIT EQUILIBRIUM (3D BISHOP & JANBU COLUMN METHOD) MULTI-ARAH 0-360
 # ---------------------------------------------------------------------------
 
+def _compute_column_loads_and_support(
+    z_top: np.ndarray,
+    z_slip: np.ndarray,
+    area_xy: np.ndarray,
+    gam_col: np.ndarray,
+    alpha: np.ndarray,
+    tan_phi: np.ndarray,
+    ru: float = 0.15,
+    cond: dict = None,
+):
+    """
+    Menghitung berat kolom/irisan (+ Surcharge Load), tekanan air pori
+    (ru atau Muka Air Tanah), serta gaya penahan Ground Support (Rock Bolt/Soil Nail).
+    """
+    cond = cond or {}
+    h_col = np.maximum(0.1, z_top - z_slip)
+    w_col = gam_col * h_col * area_xy
+
+    # 1. Beban Luar (Surcharge Load) di atas elevasi crest/berm tertentu
+    q_kpa = float(cond.get("surcharge_kpa", 0.0))
+    if q_kpa > 0.0:
+        q_elev = float(cond.get("surcharge_elev_min", -1e9))
+        w_col = w_col + np.where(z_top >= q_elev, q_kpa * area_xy, 0.0)
+
+    # 2. Tekanan Air Tanah (ru konstan vs Phreatic Water Table)
+    gw_mode = cond.get("gw_mode", "ru")
+    if gw_mode == "depth":
+        gw_d = float(cond.get("gw_depth_m", 8.0))
+        z_wt = z_top - gw_d
+        h_w = np.maximum(0.0, z_wt - z_slip)
+        w_eff = np.maximum(0.0, w_col - 9.81 * h_w * area_xy)
+    elif gw_mode == "elev":
+        gw_e = float(cond.get("gw_elev_m", 120.0))
+        h_w = np.maximum(0.0, gw_e - z_slip)
+        w_eff = np.maximum(0.0, w_col - 9.81 * h_w * area_xy)
+    else:
+        w_eff = w_col * (1.0 - float(ru))
+
+    # 3. Ground Support (Rock Bolt / Soil Nail / Tieback)
+    t_res = np.zeros_like(w_col)
+    if cond.get("support_enabled", False):
+        t_cap = float(cond.get("bolt_cap_kn", 150.0))
+        spacing = max(0.5, float(cond.get("bolt_spacing_m", 2.5)))
+        b_len = max(1.0, float(cond.get("bolt_length_m", 10.0)))
+        theta_b = math.radians(float(cond.get("bolt_angle_deg", 15.0)))
+        if t_cap > 0.0:
+            p_bolt = t_cap / (spacing ** 2)
+            active_bolt = (h_col >= 0.5) & (h_col <= b_len)
+            eff_factor = np.maximum(0.0, np.cos(alpha + theta_b) + np.sin(alpha + theta_b) * tan_phi)
+            t_res = np.where(active_bolt, p_bolt * area_xy * eff_factor, 0.0)
+
+    return w_col, w_eff, t_res
+
+
 def _eval_3d_slip_surface(
     roi: dict,
     xc: float,
@@ -469,6 +523,7 @@ def _eval_3d_slip_surface(
     azimuth_deg: float,
     ru: float = 0.15,
     kh: float = 0.05,
+    cond: dict = None,
 ):
     """
     Evaluasi 1 bidang gelincir ellipsoid 3D pada arah azimuth (0=Utara/+Y, 90=Timur/+X)
@@ -535,7 +590,9 @@ def _eval_3d_slip_surface(
 
     area_xy = dx * dy
     h_col = thickness[active]
-    w_col = gam_col * h_col * area_xy           # kN
+    w_col, w_eff, t_res = _compute_column_loads_and_support(
+        z_dtm[active], z_slip[active], area_xy, gam_col, alpha, tan_phi, ru=ru, cond=cond
+    )
     vol_m3 = float(np.sum(h_col) * area_xy)
     tonnage = float(np.sum(h_col * (gam_col / 9.81)) * area_xy)
 
@@ -551,13 +608,10 @@ def _eval_3d_slip_surface(
     # 3D Bishop Simplified (iterasi cepat)
     f_bishop = 1.50
     c_area = c_col * area_xy * sec_beta
-    w_eff = w_col * (1.0 - ru)
 
     for _ in range(8):
         m_alpha = np.maximum(0.20, cos_a + (sin_a * tan_phi) / max(0.15, f_bishop))
-        resisting = float(np.sum((c_area + w_eff * tan_phi / sec_beta) / m_alpha))
-        # Koreksi proyeksi normal 3D: gunakan w_eff * sec_beta pada komponen geser dasar
-        resisting = float(np.sum((c_area + (w_eff * tan_phi)) / m_alpha))
+        resisting = float(np.sum((c_area + (w_eff * tan_phi) + t_res) / m_alpha))
         f_new = resisting / driving
         if abs(f_new - f_bishop) < 1e-3:
             f_bishop = f_new
@@ -566,7 +620,7 @@ def _eval_3d_slip_surface(
 
     # 3D Janbu Simplified (dengan faktor koreksi empiris f0 ~ 1.05 untuk slip melengkung)
     n_alpha = np.maximum(0.20, cos_a ** 2 * (1.0 + np.tan(alpha) * tan_phi / max(0.2, f_bishop)))
-    res_janbu = float(np.sum((c_col * area_xy + w_eff * tan_phi) / n_alpha))
+    res_janbu = float(np.sum((c_col * area_xy + w_eff * tan_phi + t_res) / n_alpha))
     drv_janbu = float(np.sum(w_col * (np.tan(alpha) + kh)))
     if drv_janbu > 1e-3:
         f_janbu = 1.05 * (res_janbu / drv_janbu)
@@ -608,6 +662,7 @@ def run_3d_lem_analysis(
     azimuth_step: int = 15,
     ru: float = 0.15,
     kh: float = 0.05,
+    cond: dict = None,
 ) -> dict:
     """
     Pencarian multi-arah (0-360 deg) untuk menemukan Bidang Gelincir Kritis 3D
@@ -654,7 +709,7 @@ def run_3d_lem_analysis(
                         zc = z_local + 0.65 * r_main
                         r_trans = r_main * 0.85
                         res = _eval_3d_slip_surface(
-                            roi, tcx, tcy, zc, r_main, r_trans, float(az), ru=ru, kh=kh
+                            roi, tcx, tcy, zc, r_main, r_trans, float(az), ru=ru, kh=kh, cond=cond
                         )
                         if res is None:
                             continue
@@ -704,7 +759,7 @@ def run_3d_lem_analysis(
 # 4. AUTO CROSS-SECTION 2D (BISHOP, JANBU, MORGENSTERN-PRICE GLE)
 # ---------------------------------------------------------------------------
 
-def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 0.05) -> dict:
+def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 0.05, cond: dict = None) -> dict:
     """
     Membuat penampang 2D otomatis sejajar azimuth longsor kritis dan menghitung
     SF 2D (Bishop Simplified, Janbu Simplified, & Morgenstern-Price GLE).
@@ -783,7 +838,9 @@ def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 
     gam_sl = bm["density"].values[b_idx]
     lith_sl = bm["Litologi"].values[b_idx]
 
-    w_sl = gam_sl * h_mid * b
+    w_sl, w_eff_sl, t_res_sl = _compute_column_loads_and_support(
+        z_top_mid, z_bot_mid, b, gam_sl, alpha, tan_phi, ru=ru, cond=cond
+    )
     sin_a = np.sin(alpha)
     cos_a = np.cos(alpha)
     drv = float(np.sum(w_sl * (sin_a + kh * cos_a)))
@@ -793,7 +850,7 @@ def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 
     if drv > 1e-3:
         for _ in range(10):
             ma = np.maximum(0.2, cos_a + (sin_a * tan_phi) / max(0.15, f_b))
-            res = float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi) / ma))
+            res = float(np.sum((c_sl * b + w_eff_sl * tan_phi + t_res_sl) / ma))
             f_new = res / drv
             if abs(f_new - f_b) < 1e-3:
                 f_b = f_new
@@ -804,7 +861,7 @@ def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 
     drv_j = float(np.sum(w_sl * (np.tan(alpha) + kh)))
     if drv_j > 1e-3:
         na = np.maximum(0.2, cos_a ** 2 * (1.0 + np.tan(alpha) * tan_phi / max(0.2, f_b)))
-        f_j = 1.04 * float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi) / na)) / drv_j
+        f_j = 1.04 * float(np.sum((c_sl * b + w_eff_sl * tan_phi + t_res_sl) / na)) / drv_j
     else:
         f_j = f_b * 0.96
 
@@ -818,7 +875,7 @@ def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 
         for _ in range(6):
             psi = np.arctan(lam * f_sin)
             ma_mp = np.maximum(0.2, cos_a + (sin_a * tan_phi) / max(0.15, f_mp) - 0.12 * np.sin(psi))
-            res_mp = float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi * np.cos(psi)) / ma_mp))
+            res_mp = float(np.sum((c_sl * b + w_eff_sl * tan_phi * np.cos(psi) + t_res_sl) / ma_mp))
             f_mp = res_mp / drv
             lam = float(np.clip(0.35 * (f_mp - f_j), -0.4, 0.6))
 
@@ -858,6 +915,7 @@ def _eval_2d_circle_lem(
     ru: float = 0.15,
     kh: float = 0.05,
     min_depth: float = 1.5,
+    cond: dict = None,
 ):
     """Evaluasi 1 lingkaran gelincir 2D (Bishop, Janbu, Morgenstern-Price)."""
     z_roi_min = float(roi["roi_box"]["z_min"]) - 5.0
@@ -910,7 +968,9 @@ def _eval_2d_circle_lem(
     gam_sl = bm["density"].values[b_idx]
     lith_sl = bm["Litologi"].to_numpy(dtype=str)[b_idx]
 
-    w_sl = gam_sl * h_mid * b
+    w_sl, w_eff_sl, t_res_sl = _compute_column_loads_and_support(
+        z_top_mid, z_bot_mid, b, gam_sl, alpha, tan_phi, ru=ru, cond=cond
+    )
     sin_a = np.sin(alpha)
     cos_a = np.cos(alpha)
     if np.sum(w_sl * sin_a) <= 0.0:
@@ -923,7 +983,7 @@ def _eval_2d_circle_lem(
     f_b = 1.5
     for _ in range(10):
         ma = np.maximum(0.2, cos_a + (sin_a * tan_phi) / max(0.15, f_b))
-        res = float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi) / ma))
+        res = float(np.sum((c_sl * b + w_eff_sl * tan_phi + t_res_sl) / ma))
         f_new = res / drv
         if abs(f_new - f_b) < 1e-3:
             f_b = f_new
@@ -934,7 +994,7 @@ def _eval_2d_circle_lem(
     drv_j = float(np.sum(w_sl * (np.tan(alpha) + kh)))
     if drv_j > 1e-3:
         na = np.maximum(0.2, cos_a ** 2 * (1.0 + np.tan(alpha) * tan_phi / max(0.2, f_b)))
-        f_j = 1.04 * float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi) / na)) / drv_j
+        f_j = 1.04 * float(np.sum((c_sl * b + w_eff_sl * tan_phi + t_res_sl) / na)) / drv_j
     else:
         f_j = f_b * 0.96
 
@@ -946,7 +1006,7 @@ def _eval_2d_circle_lem(
     for _ in range(6):
         psi = np.arctan(lam * f_sin)
         ma_mp = np.maximum(0.2, cos_a + (sin_a * tan_phi) / max(0.15, f_mp) - 0.12 * np.sin(psi))
-        res_mp = float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi * np.cos(psi)) / ma_mp))
+        res_mp = float(np.sum((c_sl * b + w_eff_sl * tan_phi * np.cos(psi) + t_res_sl) / ma_mp))
         f_mp = res_mp / drv
         lam = float(np.clip(0.35 * (f_mp - f_j), -0.4, 0.6))
 
@@ -983,6 +1043,7 @@ def run_independent_2d_search(
     scale_mode: str = "Single Bench",
     ru: float = 0.15,
     kh: float = 0.05,
+    cond: dict = None,
 ) -> dict:
     """
     Pencarian lingkaran kritis 2D mandiri (Single Bench / Inter-Ramp / Overall Slope)
@@ -1038,7 +1099,7 @@ def run_independent_2d_search(
                 zc = z_loc + zoff * r_val
                 res = _eval_2d_circle_lem(
                     dist_2d, xs_line, ys_line, z_dtm_2d, roi,
-                    dc, zc, r_val, ru=ru, kh=kh, min_depth=min_depth
+                    dc, zc, r_val, ru=ru, kh=kh, min_depth=min_depth, cond=cond
                 )
                 if res is not None:
                     candidates.append(res)
@@ -1321,18 +1382,89 @@ def export_slip_dxf(roi: dict, critical_3d: dict) -> bytes:
     return ("\n".join(out) + "\n").encode("utf-8")
 
 
+def build_multi_scale_summary(
+    roi: dict,
+    center_x: float,
+    center_y: float,
+    azimuth_deg: float,
+    ru: float = 0.15,
+    kh: float = 0.05,
+    cond: dict = None,
+) -> pd.DataFrame:
+    """Menjalankan rekapitulasi stabilitas 2D untuk Single Bench, Inter-Ramp, & Overall Slope."""
+    rows = []
+    for scale in ("Single Bench", "Inter-Ramp", "Overall Slope"):
+        res = run_independent_2d_search(
+            roi, center_x, center_y, azimuth_deg, scale_mode=scale, ru=ru, kh=kh, cond=cond
+        )
+        sf_b = res["sf_bishop_2d"]
+        status = "KRITIS (< 1.2)" if sf_b < 1.2 else ("WASPADA (1.2 - 1.5)" if sf_b < 1.5 else "AMAN (>= 1.5)")
+        rows.append({
+            "Skala_Lereng": scale,
+            "Azimuth_deg": round(float(azimuth_deg), 1),
+            "SF_Bishop_2D": sf_b,
+            "SF_Janbu_2D": res["sf_janbu_2d"],
+            "SF_Morgenstern_Price": res["sf_mp_2d"],
+            "Kedalaman_Max_m": res["max_depth_m"],
+            "Status": status,
+        })
+    return pd.DataFrame(rows)
+
+
 def build_geotech_report_html(
     lem_res: dict,
     sec_2d: dict,
     fem_res: dict,
     ru: float,
     kh: float,
+    cond: dict = None,
+    multi_scale_df: pd.DataFrame = None,
+    report_scope: str = "Lengkap (Single Bench + Inter-Ramp + Overall 3D)",
 ) -> str:
     crit = lem_res["critical"]
     polar = lem_res["polar_df"]
+    cond = cond or {}
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     status = "KRITIS (< 1.2)" if crit["sf_bishop"] < 1.2 else ("WASPADA (1.2 - 1.5)" if crit["sf_bishop"] < 1.5 else "AMAN (>= 1.5)")
     roi_warn = "YA - Bidang gelincir menyentuh batas Solid ROI (pertimbangkan perluasan ROI)" if crit["touches_roi"] else "TIDAK - Bidang gelincir sepenuhnya berada di dalam Solid ROI"
+
+    gw_mode = cond.get("gw_mode", "ru")
+    if gw_mode == "depth":
+        gw_txt = f"Muka Air Tanah ({cond.get('gw_depth_m', 8.0):.1f} m di bawah DTM)"
+    elif gw_mode == "elev":
+        gw_txt = f"Muka Air Tanah Konstan (Elevasi Z = {cond.get('gw_elev_m', 120.0):.1f} m)"
+    else:
+        gw_txt = f"Pore Pressure Ratio (r<sub>u</sub> = {ru:.2f})"
+
+    q_kpa = float(cond.get("surcharge_kpa", 0.0))
+    q_txt = f"{q_kpa:.1f} kPa (pada Z &ge; {cond.get('surcharge_elev_min', 0.0):.1f} m)" if q_kpa > 0 else "Tidak Ada (0 kPa)"
+
+    if cond.get("support_enabled", False):
+        sup_txt = (
+            f"Aktif — Rock Bolt/Nail {cond.get('bolt_cap_kn', 150.0):.0f} kN, "
+            f"Spasi {cond.get('bolt_spacing_m', 2.5):.1f} m, Panjang {cond.get('bolt_length_m', 10.0):.1f} m, "
+            f"Sudut {cond.get('bolt_angle_deg', 15.0):.0f}&deg;"
+        )
+    else:
+        sup_txt = "Tidak Ada (Lereng Alami Tanpa Perkuatan)"
+
+    ms_html = ""
+    if multi_scale_df is not None and len(multi_scale_df) > 0:
+        ms_rows = ""
+        for _, mr in multi_scale_df.iterrows():
+            ms_rows += (
+                f"<tr><td style='text-align:left'><b>{mr['Skala_Lereng']}</b></td>"
+                f"<td>{mr['Azimuth_deg']:.0f}&deg;</td>"
+                f"<td>{mr['SF_Bishop_2D']:.3f}</td><td>{mr['SF_Janbu_2D']:.3f}</td>"
+                f"<td>{mr['SF_Morgenstern_Price']:.3f}</td><td>{mr['Kedalaman_Max_m']:.2f} m</td>"
+                f"<td style='text-align:center'><b>{mr['Status']}</b></td></tr>"
+            )
+        ms_html = f"""
+  <h2>Rekapitulasi Stabilitas Multi-Skala (Single Bench / Inter-Ramp / Overall Slope)</h2>
+  <table>
+    <tr><th>Skala Lereng</th><th>Azimuth</th><th>2D Bishop</th><th>2D Janbu</th><th>2D Morgenstern-Price</th><th>Kedalaman Slip</th><th>Status</th></tr>
+    {ms_rows}
+  </table>"""
 
     rows_html = ""
     for _, r in polar.iterrows():
@@ -1358,11 +1490,19 @@ def build_geotech_report_html(
   th, td {{ border: 1px solid #cbd5e1; padding: 6px 10px; text-align: right; }}
   th {{ background: #e2e8f0; text-align: center; }}
   .warn {{ padding: 10px 14px; border-radius: 6px; background: #fef3c7; border: 1px solid #f59e0b; margin: 12px 0; }}
+  .cond {{ padding: 10px 14px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; margin: 12px 0; font-size: 13px; }}
 </style>
 </head>
 <body>
   <h1>Laporan Analisa Stabilitas Lereng Open Pit 2D &amp; 3D</h1>
-  <p><b>Trilaksana Mining Platform — Modul 21</b> | Dicetak: {now_str} | Parameter: r<sub>u</sub> = {ru:.2f}, k<sub>h</sub> = {kh:.2f}g</p>
+  <p><b>Trilaksana Mining Platform — Modul 21</b> | Jenis Laporan: <b>{report_scope}</b> | Dicetak: {now_str}</p>
+
+  <div class="cond">
+    <b>Kondisi Desain Geoteknik:</b><br/>
+    &bull; <b>Air Tanah:</b> {gw_txt} &nbsp;|&nbsp; <b>Seismik (k<sub>h</sub>):</b> {kh:.2f}g<br/>
+    &bull; <b>Beban Luar (Surcharge):</b> {q_txt}<br/>
+    &bull; <b>Ground Support (Perkuatan):</b> {sup_txt}
+  </div>
 
   <div class="kpi">
     <div class="card"><div>SF Minimum (3D Bishop)</div><b>{crit['sf_bishop']:.3f}</b><div>Status: {status}</div></div>
@@ -1374,18 +1514,19 @@ def build_geotech_report_html(
   </div>
 
   <div class="warn"><b>Cek Batas Solid ROI:</b> {roi_warn}</div>
+  {ms_html}
 
-  <h2>Perbandingan SF 3D vs Auto Cross-Section 2D</h2>
+  <h2>Perbandingan SF 3D vs Cross-Section 2D Aktif</h2>
   <table>
     <tr><th>Metode</th><th>Nilai SF</th></tr>
     <tr><td style="text-align:left">3D Bishop Simplified</td><td>{crit['sf_bishop']:.3f}</td></tr>
     <tr><td style="text-align:left">3D Janbu Simplified</td><td>{crit['sf_janbu']:.3f}</td></tr>
-    <tr><td style="text-align:left">2D Bishop Simplified (Section Kritis)</td><td>{sec_2d['sf_bishop_2d']:.3f}</td></tr>
-    <tr><td style="text-align:left">2D Janbu Simplified (Section Kritis)</td><td>{sec_2d['sf_janbu_2d']:.3f}</td></tr>
+    <tr><td style="text-align:left">2D Bishop Simplified (Section Aktif)</td><td>{sec_2d['sf_bishop_2d']:.3f}</td></tr>
+    <tr><td style="text-align:left">2D Janbu Simplified (Section Aktif)</td><td>{sec_2d['sf_janbu_2d']:.3f}</td></tr>
     <tr><td style="text-align:left">2D Morgenstern-Price (GLE)</td><td>{sec_2d['sf_mp_2d']:.3f}</td></tr>
   </table>
 
-  <h2>Hasil Pencarian Multi-Arah (0&deg; - 360&deg;)</h2>
+  <h2>Hasil Pencarian Multi-Arah 3D (0&deg; - 360&deg;)</h2>
   <table>
     <tr><th>Azimuth</th><th>SF 3D Bishop</th><th>SF 3D Janbu</th><th>Volume (m&sup3;)</th><th>Tonase (ton)</th></tr>
     {rows_html}
