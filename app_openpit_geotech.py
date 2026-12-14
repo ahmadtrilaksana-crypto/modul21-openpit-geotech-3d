@@ -23,6 +23,7 @@ from pit_slope_engine import (
     prepare_roi_model,
     run_3d_lem_analysis,
     run_auto_2d_lem,
+    run_independent_2d_search,
     run_2d_fem_slope,
     export_slip_obj,
     export_slip_dxf,
@@ -401,54 +402,145 @@ with tab1:
 # TAB 2: AUTO CROSS-SECTION 2D & POLAR KOMPAS
 # ---------------------------------------------------------------------------
 with tab2:
-    col_sec, col_pol = st.columns([1.35, 1.0])
+    mode_2d = st.radio(
+        "Mode Analisa 2D:",
+        ["Pencarian 2D Mandiri (Single Bench / Inter-Ramp / Overall)", "Irisan dari Bidang Kritis 3D"],
+        horizontal=True,
+    )
+
+    if mode_2d.startswith("Pencarian"):
+        rb2 = roi_m["roi_box"]
+        cx_def = 0.5 * (rb2["x_min"] + rb2["x_max"])
+        cy_def = 0.5 * (rb2["y_min"] + rb2["y_max"])
+        s2_c1, s2_c2, s2_c3, s2_c4 = st.columns([1.1, 1.0, 1.0, 1.0])
+        scale_2d = s2_c1.selectbox("Skala Kegagalan:", ["Single Bench", "Inter-Ramp", "Overall Slope"], index=0)
+        az_2d = s2_c2.slider("Azimuth Section A–A' (°):", 0, 355, int(crit["azimuth_deg"]) % 360, 5)
+        off_x = s2_c3.slider("Geser Posisi X (m):", float(rb2["x_min"]), float(rb2["x_max"]), float(cx_def))
+        off_y = s2_c4.slider("Geser Posisi Y (m):", float(rb2["y_min"]), float(rb2["y_max"]), float(cy_def))
+
+        active_2d = run_independent_2d_search(
+            roi_m, center_x=off_x, center_y=off_y, azimuth_deg=float(az_2d),
+            scale_mode=scale_2d, ru=ru_val, kh=kh_val,
+        )
+        sec_title = f"Analisa 2D Mandiri ({scale_2d} | Azimuth {az_2d}°)"
+    else:
+        active_2d = sec_2d
+        sec_title = f"Auto Cross-Section 2D dari 3D (Azimuth {crit['azimuth_deg']:.0f}°)"
+
+    col_sec, col_pol = st.columns([1.4, 1.0])
 
     with col_sec:
-        st.subheader(f"Auto Cross-Section 2D (Azimuth Kritis {crit['azimuth_deg']:.0f}°)")
+        st.subheader(sec_title)
         m1, m2, m3 = st.columns(3)
-        m1.metric("2D Bishop", f"{sec_2d['sf_bishop_2d']:.3f}")
-        m2.metric("2D Janbu", f"{sec_2d['sf_janbu_2d']:.3f}")
-        m3.metric("2D Morgenstern-Price", f"{sec_2d['sf_mp_2d']:.3f}")
+        m1.metric("2D Bishop", f"{active_2d['sf_bishop_2d']:.3f}")
+        m2.metric("2D Janbu", f"{active_2d['sf_janbu_2d']:.3f}")
+        m3.metric("2D Morgenstern-Price", f"{active_2d['sf_mp_2d']:.3f}")
 
         fig2d = go.Figure()
-        dist = sec_2d["dist"]
-        zd = sec_2d["z_dtm"]
-        zs = sec_2d["z_slip"]
+        dist = active_2d["dist"]
+        zd = active_2d["z_dtm"]
+        zs = active_2d["z_slip"]
+
+        # Layer Litologi 2D jika mode Pencarian Mandiri
+        if active_2d.get("geo_grid") is not None:
+            gg = active_2d["geo_grid"]
+            lith_arr = gg["lith"]
+            uniq_lg = sorted(list(set(lith_arr.ravel())))
+            l_pal = ["#334155", "#92400e", "#0d9488", "#ca8a04", "#4f46e5", "#64748b"]
+            for idx_l, lname in enumerate(uniq_lg):
+                m_l = (lith_arr == lname) & gg["mask"]
+                if not np.any(m_l):
+                    continue
+                gd_l, gz_l = np.meshgrid(gg["d"], gg["z"], indexing="xy")
+                fig2d.add_trace(go.Scatter(
+                    x=gd_l[m_l], y=gz_l[m_l], mode="markers",
+                    marker=dict(size=7, symbol="square", color=l_pal[idx_l % len(l_pal)], opacity=0.45),
+                    name=f"Litologi: {lname}",
+                ))
 
         fig2d.add_trace(go.Scatter(
             x=dist, y=zd, mode="lines", name="Topografi DTM",
             line=dict(color="#38bdf8", width=3),
         ))
+
+        # Lingkaran kandidat sekunder (top 5)
+        for tc_idx, tc in enumerate(active_2d.get("top_circles", [])):
+            zs_t = tc["z_slip"]
+            act_t = ~np.isnan(zs_t) & (zs_t < zd)
+            if np.any(act_t):
+                fig2d.add_trace(go.Scatter(
+                    x=dist[act_t], y=zs_t[act_t], mode="lines",
+                    line=dict(color="rgba(251, 191, 36, 0.45)", width=1.4, dash="dot"),
+                    name="Kandidat Lingkaran" if tc_idx == 0 else None,
+                    showlegend=(tc_idx == 0),
+                ))
+
         act2 = ~np.isnan(zs) & (zs < zd)
         if np.any(act2):
             fig2d.add_trace(go.Scatter(
                 x=np.concatenate([dist[act2], dist[act2][::-1]]),
                 y=np.concatenate([zd[act2], zs[act2][::-1]]),
-                fill="toself", fillcolor="rgba(239, 68, 68, 0.28)",
+                fill="toself", fillcolor="rgba(239, 68, 68, 0.30)",
                 line=dict(color="rgba(239,68,68,0)"),
                 name="Massa Potensi Longsor",
             ))
             fig2d.add_trace(go.Scatter(
                 x=dist[act2], y=zs[act2], mode="lines",
-                name="Bidang Gelincir Kritis 2D",
-                line=dict(color="#ef4444", width=3, dash="dash"),
+                name=f"Bidang Kritis (SF={active_2d['sf_bishop_2d']:.3f})",
+                line=dict(color="#ef4444", width=3.5),
+            ))
+
+        if active_2d.get("center_2d") is not None:
+            dc_c, zc_c = active_2d["center_2d"]
+            fig2d.add_trace(go.Scatter(
+                x=[dc_c], y=[zc_c], mode="markers+text",
+                marker=dict(color="#ef4444", size=11, symbol="cross"),
+                text=[f"Pusat Kritis (SF={active_2d['sf_bishop_2d']:.2f})"],
+                textposition="top center",
+                name="Pusat Lingkaran Kritis",
             ))
 
         fig2d.update_layout(
-            height=420,
-            xaxis_title="Jarak Sepanjang Section (m)",
+            height=430,
+            xaxis_title="Jarak Sepanjang Section A–A' (m)",
             yaxis_title="Elevasi (m)",
             template="plotly_dark",
+            yaxis=dict(scaleanchor="x", scaleratio=1.0),
             margin=dict(l=10, r=10, t=20, b=10),
         )
         st.plotly_chart(fig2d, use_container_width=True)
 
-        if len(sec_2d["slices_df"]) > 0:
+        if len(active_2d["slices_df"]) > 0:
             with st.expander("📋 Detail Irisan (Slices) Cross-Section 2D"):
-                st.dataframe(sec_2d["slices_df"], use_container_width=True, height=220)
+                st.dataframe(active_2d["slices_df"], use_container_width=True, height=220)
 
     with col_pol:
-        st.subheader("Grafik Polar / Kompas SF (0°–360°)")
+        # Mini Denah Lokasi Garis Section A-A'
+        st.subheader("Denah Garis Section A–A' & Polar SF")
+        fig_plan = go.Figure()
+        fig_plan.add_trace(go.Contour(
+            x=roi_m["xs"], y=roi_m["ys"], z=roi_m["z_dtm"],
+            colorscale="Earth", showscale=False, opacity=0.75,
+            contours=dict(showlabels=True, labelfont=dict(size=9, color="white")),
+        ))
+        fig_plan.add_trace(go.Scatter(
+            x=active_2d["xs"], y=active_2d["ys"], mode="lines",
+            line=dict(color="#ef4444", width=3), name="Garis Section A–A'",
+        ))
+        fig_plan.add_trace(go.Scatter(
+            x=[active_2d["xs"][0], active_2d["xs"][-1]],
+            y=[active_2d["ys"][0], active_2d["ys"][-1]],
+            mode="markers+text", text=["A", "A'"], textposition="top center",
+            marker=dict(color="#facc15", size=9), showlegend=False,
+        ))
+        fig_plan.update_layout(
+            height=240, template="plotly_dark",
+            margin=dict(l=10, r=10, t=10, b=10),
+            xaxis_title="East (X)", yaxis_title="North (Y)",
+            yaxis=dict(scaleanchor="x", scaleratio=1.0),
+        )
+        st.plotly_chart(fig_plan, use_container_width=True)
+
         pol_valid = polar_df.dropna(subset=["SF_Bishop_3D"]).copy()
         fig_pol = go.Figure()
         if len(pol_valid) > 0:
