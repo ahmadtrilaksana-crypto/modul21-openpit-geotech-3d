@@ -1637,15 +1637,15 @@ def build_sensitivity_matrix(
     return pd.DataFrame(rows)
 
 
-def _svg_sensitivity_chart(sens_df: pd.DataFrame, width: int = 620, height: int = 250) -> str:
-    """Merender Grafik Kurva Sensitivitas FoS antar skenario (seperti Figure 3 standar laporan geoteknik)."""
+def _svg_sensitivity_chart(sens_df: pd.DataFrame, width: int = 660, height: int = 290) -> str:
+    """Merender Grafik Kurva Sensitivitas FoS berlatar putih bersih bergaya publikasi."""
     if sens_df is None or len(sens_df) == 0:
         return ""
-    pad_l, pad_r, pad_t, pad_b = 46, 20, 28, 42
+    pad_l, pad_r, pad_t, pad_b = 54, 24, 34, 48
     pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
     n = len(sens_df)
     vals = sens_df[["Single Bench", "Inter-Ramp", "Overall Slope"]].values
-    y_max = max(2.2, min(10.0, float(np.max(vals)) * 1.1))
+    y_max = max(2.2, min(12.0, float(np.max(vals)) * 1.15))
 
     def _sx(i):
         return pad_l + (i / max(1, n - 1)) * pw
@@ -1654,29 +1654,171 @@ def _svg_sensitivity_chart(sens_df: pd.DataFrame, width: int = 620, height: int 
         vv = min(y_max, float(v))
         return pad_t + (1.0 - vv / y_max) * ph
 
-    y_crit = _sy(1.2)
-    lines = f'<line x1="{pad_l}" y1="{y_crit:.1f}" x2="{width-pad_r}" y2="{y_crit:.1f}" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="5,4"/>'
-    lines += f'<text x="{width-pad_r-65}" y="{y_crit-4:.1f}" fill="#ef4444" font-size="9">Kritis (1.2)</text>'
+    grid = ""
+    for k in range(5):
+        yv = y_max * k / 4.0
+        yy = _sy(yv)
+        grid += f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{width-pad_r}" y2="{yy:.1f}" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>'
+        grid += f'<text x="{pad_l-8}" y="{yy+3:.1f}" text-anchor="end" fill="#334155" font-size="10">{yv:.1f}</text>'
+    for i in range(n):
+        xx = _sx(i)
+        grid += f'<line x1="{xx:.1f}" y1="{pad_t}" x2="{xx:.1f}" y2="{height-pad_b}" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>'
 
-    colors = {"Single Bench": "#38bdf8", "Inter-Ramp": "#f59e0b", "Overall Slope": "#22c55e"}
+    # Sumbu utama
+    axes = (
+        f'<line x1="{pad_l}" y1="{pad_t}" x2="{pad_l}" y2="{height-pad_b}" stroke="#0f172a" stroke-width="1.4"/>'
+        f'<line x1="{pad_l}" y1="{height-pad_b}" x2="{width-pad_r}" y2="{height-pad_b}" stroke="#0f172a" stroke-width="1.4"/>'
+    )
+
+    y_crit = _sy(1.2)
+    lines = f'<line x1="{pad_l}" y1="{y_crit:.1f}" x2="{width-pad_r}" y2="{y_crit:.1f}" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="6,4"/>'
+
+    colors = {"Single Bench": "#0284c7", "Inter-Ramp": "#ea580c", "Overall Slope": "#16a34a"}
     for col_name, col_hex in colors.items():
         pts = " ".join(f"{_sx(i):.1f},{_sy(sens_df[col_name].iloc[i]):.1f}" for i in range(n))
         lines += f'<polyline points="{pts}" fill="none" stroke="{col_hex}" stroke-width="2.4"/>'
         for i in range(n):
             px, py = _sx(i), _sy(sens_df[col_name].iloc[i])
-            lines += f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.5" fill="{col_hex}"/>'
+            lines += f'<circle cx="{px:.1f}" cy="{py:.1f}" r="4" fill="{col_hex}" stroke="#ffffff" stroke-width="1"/>'
 
     x_lbls = ""
     for i in range(n):
-        lbl = str(sens_df["Skenario"].iloc[i]).split(".")[1].strip()[:18]
-        x_lbls += f'<text x="{_sx(i)-35:.1f}" y="{height-12}" fill="#cbd5e1" font-size="9">{lbl}</text>'
+        lbl = str(sens_df["Skenario"].iloc[i]).split(".")[1].strip()[:20]
+        x_lbls += f'<text x="{_sx(i):.1f}" y="{height-pad_b+16}" text-anchor="middle" fill="#1e293b" font-size="9.5">{lbl}</text>'
+
+    # Kotak legenda di kanan atas
+    lx, ly = width - pad_r - 155, pad_t + 6
+    legend = (
+        f'<rect x="{lx}" y="{ly}" width="150" height="68" fill="#ffffff" fill-opacity="0.92" stroke="#cbd5e1" rx="4"/>'
+        f'<line x1="{lx+8}" y1="{ly+14}" x2="{lx+26}" y2="{ly+14}" stroke="#0284c7" stroke-width="2.2"/><text x="{lx+32}" y="{ly+17}" font-size="9.5" fill="#0f172a">Single Bench</text>'
+        f'<line x1="{lx+8}" y1="{ly+29}" x2="{lx+26}" y2="{ly+29}" stroke="#ea580c" stroke-width="2.2"/><text x="{lx+32}" y="{ly+32}" font-size="9.5" fill="#0f172a">Inter-Ramp</text>'
+        f'<line x1="{lx+8}" y1="{ly+44}" x2="{lx+26}" y2="{ly+44}" stroke="#16a34a" stroke-width="2.2"/><text x="{lx+32}" y="{ly+47}" font-size="9.5" fill="#0f172a">Overall Slope</text>'
+        f'<line x1="{lx+8}" y1="{ly+59}" x2="{lx+26}" y2="{ly+59}" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="4,3"/><text x="{lx+32}" y="{ly+62}" font-size="9.5" fill="#dc2626">Critical SF = 1.2</text>'
+    )
 
     return (
-        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#0f172a;border-radius:8px;">'
-        + lines + x_lbls
-        + '<text x="12" y="18" fill="#e2e8f0" font-size="11" font-weight="bold">Grafik Sensitivitas FoS (Biru: Single Bench | Kuning: Inter-Ramp | Hijau: Overall)</text>'
-        + f'<text x="6" y="{pad_t+8}" fill="#94a3b8" font-size="9">{y_max:.1f}</text>'
-        + f'<text x="10" y="{height-pad_b}" fill="#94a3b8" font-size="9">0.0</text>'
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
+        + grid + axes + lines + x_lbls + legend
+        + f'<text x="{width/2:.1f}" y="20" text-anchor="middle" fill="#0f172a" font-size="12.5" font-weight="bold">Comparison of FoS Across Slope Scales &amp; Design Scenarios</text>'
+        + f'<text x="14" y="{height/2:.1f}" transform="rotate(-90 14,{height/2:.1f})" text-anchor="middle" fill="#0f172a" font-size="10.5">Factor of Safety (FoS)</text>'
+        + f'<text x="{width/2:.1f}" y="{height-8}" text-anchor="middle" fill="#0f172a" font-size="10.5">Geotechnical Design Scenario</text>'
+        + "</svg>"
+    )
+
+
+def _stress_color_hex(val: float) -> str:
+    """Peta warna kontur geoteknik: Biru (aman) -> Hijau -> Kuning -> Merah (zona geser kritis)."""
+    t = max(0.0, min(1.0, val / 1.4))
+    if t < 0.33:
+        s = t / 0.33
+        r, g, b = int(37 + 0 * s), int(99 + 115 * s), int(235 - 120 * s)
+    elif t < 0.66:
+        s = (t - 0.33) / 0.33
+        r, g, b = int(37 + 210 * s), int(214 - 20 * s), int(115 - 95 * s)
+    else:
+        s = (t - 0.66) / 0.34
+        r, g, b = int(247 - 20 * s), int(194 - 155 * s), int(20 + 18 * s)
+    return f"rgb({r},{g},{b})"
+
+
+def _svg_fem_card(
+    fem_res: dict,
+    sec_2d: dict,
+    cond: dict = None,
+    title: str = "FEM 2D Shear Strain / Stress Ratio",
+    sf_val: float = 1.0,
+    width: int = 680,
+    height: int = 310,
+) -> str:
+    """Merender kartu FEM 2D kontur segitiga penuh + panah vektor deformasi + kotak legenda kiri."""
+    cond = cond or {}
+    pts = fem_res["pts"]
+    tris = fem_res["tris"]
+    sr = fem_res["stress_ratio"]
+    ux = fem_res["ux_mm"]
+    uy = fem_res["uy_mm"]
+    d_grid = fem_res["d_grid"]
+    z_top = fem_res["z_top_grid"]
+
+    leg_w = 175
+    pad_l, pad_r, pad_t, pad_b = leg_w + 22, 16, 26, 28
+    pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
+
+    d0, d1 = float(pts[:, 0].min()), float(pts[:, 0].max())
+    z0, z1 = float(pts[:, 1].min()), float(pts[:, 1].max())
+
+    def _sx(x):
+        return pad_l + (x - d0) / max(1.0, d1 - d0) * pw
+
+    def _sy(z):
+        return pad_t + (1.0 - (z - z0) / max(1.0, z1 - z0)) * ph
+
+    tri_svgs = []
+    for el_i, (n0, n1, n2) in enumerate(tris):
+        p0, p1, p2 = pts[n0], pts[n1], pts[n2]
+        col = _stress_color_hex(float(sr[el_i]))
+        p_str = f"{_sx(p0[0]):.1f},{_sy(p0[1]):.1f} {_sx(p1[0]):.1f},{_sy(p1[1]):.1f} {_sx(p2[0]):.1f},{_sy(p2[1]):.1f}"
+        tri_svgs.append(f'<polygon points="{p_str}" fill="{col}" stroke="{col}" stroke-width="0.4"/>')
+
+    # Panah vektor deformasi (subsampled grid)
+    max_u = max(1e-3, float(np.max(np.sqrt(ux ** 2 + uy ** 2))))
+    vec_svgs = []
+    step_v = max(1, len(pts) // 90)
+    for i in range(0, len(pts), step_v):
+        mag = math.hypot(ux[i], uy[i])
+        if mag < 0.08 * max_u:
+            continue
+        x1, y1 = _sx(pts[i, 0]), _sy(pts[i, 1])
+        scale_px = 14.0 / max_u
+        x2 = x1 + ux[i] * scale_px
+        y2 = y1 - uy[i] * scale_px
+        vec_svgs.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#0f172a" stroke-width="1.1"/>')
+        vec_svgs.append(f'<circle cx="{x2:.1f}" cy="{y2:.1f}" r="1.4" fill="#0f172a"/>')
+
+    # Garis Muka Air Tanah biru
+    wt_svg = ""
+    gw_mode = cond.get("gw_mode", "ru")
+    if gw_mode == "depth":
+        z_wt = z_top - float(cond.get("gw_depth_m", 8.0))
+        wt_pts = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(d_grid, z_wt))
+        wt_svg = f'<polyline points="{wt_pts}" fill="none" stroke="#2563eb" stroke-width="2.2"/>'
+    elif gw_mode == "elev":
+        y_wt = _sy(float(cond.get("gw_elev_m", 120.0)))
+        wt_svg = f'<line x1="{pad_l}" y1="{y_wt:.1f}" x2="{width-pad_r}" y2="{y_wt:.1f}" stroke="#2563eb" stroke-width="2.2"/>'
+
+    dtm_line = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(d_grid, z_top))
+
+    # Kotak legenda kiri bergaya publikasi
+    leg = (
+        f'<rect x="8" y="8" width="{leg_w}" height="{height-16}" fill="#ffffff" stroke="#334155" stroke-width="1"/>'
+        f'<text x="16" y="24" font-size="10" font-weight="bold" fill="#0f172a">{title[:26]}</text>'
+        f'<line x1="8" y1="31" x2="{8+leg_w}" y2="31" stroke="#cbd5e1"/>'
+        f'<text x="16" y="47" font-size="10" fill="#334155">Factor of Safety:</text>'
+        f'<text x="115" y="47" font-size="11" font-weight="bold" fill="#dc2626">{sf_val:.3f}</text>'
+        f'<text x="16" y="66" font-size="9.5" font-weight="bold" fill="#0f172a">Stress Ratio (&tau;/&tau;max)</text>'
+        f'<defs><linearGradient id="femgrad" x1="0" y1="1" x2="0" y2="0">'
+        f'<stop offset="0%" stop-color="rgb(37,99,235)"/><stop offset="35%" stop-color="rgb(37,214,115)"/>'
+        f'<stop offset="70%" stop-color="rgb(247,194,20)"/><stop offset="100%" stop-color="rgb(227,39,38)"/>'
+        f'</linearGradient></defs>'
+        f'<rect x="18" y="74" width="14" height="90" fill="url(#femgrad)" stroke="#475569" stroke-width="0.6"/>'
+        f'<text x="38" y="83" font-size="8.5" fill="#1e293b">1.50 (Zona Kritis)</text>'
+        f'<text x="38" y="122" font-size="8.5" fill="#1e293b">0.75 (Transisi)</text>'
+        f'<text x="38" y="164" font-size="8.5" fill="#1e293b">0.00 (Stabil)</text>'
+        f'<line x1="16" y1="184" x2="40" y2="184" stroke="#2563eb" stroke-width="2.2"/><text x="46" y="187" font-size="9" fill="#1e293b">Water Table</text>'
+        f'<text x="16" y="206" font-size="9" fill="#334155">Displacement Vectors</text>'
+        f'<text x="16" y="220" font-size="9" font-weight="bold" fill="#0f172a">max = {fem_res["max_disp_mm"]:.2f} mm</text>'
+    )
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
+        + leg
+        + "".join(tri_svgs)
+        + wt_svg
+        + "".join(vec_svgs)
+        + f'<polyline points="{dtm_line}" fill="none" stroke="#0f172a" stroke-width="2"/>'
+        + f'<rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}" fill="none" stroke="#94a3b8" stroke-width="0.8"/>'
+        + f'<text x="{pad_l}" y="{height-8}" font-size="9" fill="#334155">0 m</text>'
+        + f'<text x="{width-pad_r-26}" y="{height-8}" font-size="9" fill="#334155">{d1-d0:.0f} m</text>'
         + "</svg>"
     )
 
@@ -1692,6 +1834,7 @@ def build_geotech_report_html(
     report_scope: str = "Lengkap (Single Bench + Inter-Ramp + Overall 3D)",
     roi: dict = None,
     sens_df: pd.DataFrame = None,
+    fig3d_html: str = "",
 ) -> str:
     crit = lem_res["critical"]
     polar = lem_res["polar_df"]
@@ -1782,9 +1925,10 @@ def build_geotech_report_html(
   <div style="margin-top:10px">{svg_sens}</div>
   <div class="cap">Gambar 4: Kurva perbandingan FoS untuk skenario Kering, Desain Aktif, Seismik Tinggi, dan Ground Support.</div>"""
 
-    svg_3d = _svg_3d_isometric_slope(roi, crit) if roi is not None else ""
+    view_3d_block = fig3d_html if fig3d_html else (_svg_3d_isometric_slope(roi, crit) if roi is not None else "")
     svg_pol = _svg_polar_compass(polar, crit["azimuth_deg"])
     svg_2d = _svg_2d_cross_section(sec_2d, cond=cond)
+    svg_fem = _svg_fem_card(fem_res, sec_2d, cond=cond, title="FEM 2D Model (Section Aktif)", sf_val=sec_2d["sf_bishop_2d"])
 
     # Rekomendasi otomatis
     if crit["sf_bishop"] < 1.2:
@@ -1858,12 +2002,13 @@ def build_geotech_report_html(
 
   <h2>2. Visualisasi 3D Bidang Gelincir Kritis &amp; Grafik Polar (0&deg;&ndash;360&deg;)</h2>
   <div class="grid2">
-    <div>{svg_3d}<div class="cap">Gambar 1: Proyeksi 3D Isometric lereng pit dan bidang gelincir kritis.</div></div>
+    <div>{view_3d_block}<div class="cap">Gambar 1: Model 3D lereng pit, garis jenjang (.STR), dan bidang gelincir kritis.</div></div>
     <div>{svg_pol}<div class="cap">Gambar 2: Distribusi nilai SF 3D multi-arah (0&deg;&ndash;360&deg;).</div></div>
   </div>
 
   {ms_html}
   <div style="margin-top:12px">{svg_2d}<div class="cap">Gambar 3: Penampang geoteknik 2D beserta bidang gelincir kritis, muka air tanah, dan ground support.</div></div>
+  <div style="margin-top:12px">{svg_fem}<div class="cap">Gambar 3B: Kontur pita geser FEM 2D, panah vektor deformasi, muka air tanah, dan kotak legenda.</div></div>
 
   {sens_html}
 
