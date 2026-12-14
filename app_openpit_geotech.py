@@ -11,7 +11,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core.auth_portal import check_authentication, render_auth_sidebar_badge
+from core.auth_portal import check_authentication, render_auth_sidebar
 from pit_geotech_sample import generate_demo_openpit_data
 from pit_slope_engine import (
     standardize_block_model,
@@ -58,7 +58,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-render_auth_sidebar_badge()
+render_auth_sidebar()
 
 # ---------------------------------------------------------------------------
 # SIDEBAR: DATA INPUT, 3D SOLID ROI, & PARAMETER ANALISA
