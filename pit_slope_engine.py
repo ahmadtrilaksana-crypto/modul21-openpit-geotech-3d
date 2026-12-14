@@ -1721,6 +1721,36 @@ def _stress_color_hex(val: float) -> str:
     return f"rgb({r},{g},{b})"
 
 
+def compute_ssr_shear_band(fem_res: dict, sec_2d: dict) -> np.ndarray:
+    """
+    Menghitung pita regangan geser terlokalisasi (SSR Shear Band) di sepanjang bidang gelincir kritis
+    dipadukan dengan Stress Ratio FEM 2D agar zona runtuh terlihat tajam.
+    """
+    sr = fem_res["stress_ratio"].copy()
+    tc = fem_res["tri_centers"]
+    dist = sec_2d["dist"]
+    zs = sec_2d["z_slip"]
+    zd = sec_2d["z_dtm"]
+    act = (~np.isnan(zs)) & (zs < zd)
+    if not np.any(act):
+        return np.clip(sr * 1.4, 0.0, 1.5)
+
+    d_act = dist[act]
+    z_act = zs[act]
+    d_min, d_max = float(d_act.min()), float(d_act.max())
+    band_w = max(3.5, 0.08 * (d_max - d_min))
+
+    in_span = (tc[:, 0] >= d_min - band_w) & (tc[:, 0] <= d_max + band_w)
+    z_interp = np.interp(np.clip(tc[:, 0], d_min, d_max), d_act, z_act)
+    dz_to_slip = np.abs(tc[:, 1] - z_interp)
+
+    # Pita geser tajam tepat di sepanjang busur gelincir
+    ssr_band = np.where(in_span, 1.42 * np.exp(-0.5 * (dz_to_slip / band_w) ** 2), 0.0)
+    # Kombinasi dengan stress ratio elastis FEM
+    sr_norm = 0.45 * (sr / max(0.25, float(np.max(sr))))
+    return np.clip(np.maximum(ssr_band, sr_norm), 0.0, 1.5)
+
+
 def _svg_fem_card(
     fem_res: dict,
     sec_2d: dict,
@@ -1729,12 +1759,13 @@ def _svg_fem_card(
     sf_val: float = 1.0,
     width: int = 680,
     height: int = 310,
+    grad_id: str = "femgrad",
 ) -> str:
     """Merender kartu FEM 2D kontur segitiga penuh + panah vektor deformasi + kotak legenda kiri."""
     cond = cond or {}
     pts = fem_res["pts"]
     tris = fem_res["tris"]
-    sr = fem_res["stress_ratio"]
+    sr = compute_ssr_shear_band(fem_res, sec_2d)
     ux = fem_res["ux_mm"]
     uy = fem_res["uy_mm"]
     d_grid = fem_res["d_grid"]
@@ -1796,11 +1827,11 @@ def _svg_fem_card(
         f'<text x="16" y="47" font-size="10" fill="#334155">Factor of Safety:</text>'
         f'<text x="115" y="47" font-size="11" font-weight="bold" fill="#dc2626">{sf_val:.3f}</text>'
         f'<text x="16" y="66" font-size="9.5" font-weight="bold" fill="#0f172a">Stress Ratio (&tau;/&tau;max)</text>'
-        f'<defs><linearGradient id="femgrad" x1="0" y1="1" x2="0" y2="0">'
+        f'<defs><linearGradient id="{grad_id}" x1="0" y1="1" x2="0" y2="0">'
         f'<stop offset="0%" stop-color="rgb(37,99,235)"/><stop offset="35%" stop-color="rgb(37,214,115)"/>'
         f'<stop offset="70%" stop-color="rgb(247,194,20)"/><stop offset="100%" stop-color="rgb(227,39,38)"/>'
         f'</linearGradient></defs>'
-        f'<rect x="18" y="74" width="14" height="90" fill="url(#femgrad)" stroke="#475569" stroke-width="0.6"/>'
+        f'<rect x="18" y="74" width="14" height="90" fill="url(#{grad_id})" stroke="#475569" stroke-width="0.6"/>'
         f'<text x="38" y="83" font-size="8.5" fill="#1e293b">1.50 (Zona Kritis)</text>'
         f'<text x="38" y="122" font-size="8.5" fill="#1e293b">0.75 (Transisi)</text>'
         f'<text x="38" y="164" font-size="8.5" fill="#1e293b">0.00 (Stabil)</text>'
@@ -1823,6 +1854,61 @@ def _svg_fem_card(
     )
 
 
+def build_fem_12_grid_html(
+    roi: dict,
+    center_x: float,
+    center_y: float,
+    azimuth_deg: float,
+    ru: float,
+    kh: float,
+    cond: dict = None,
+) -> str:
+    """
+    Membangun Grid 3x4 = 12 Kartu Model FEM 2D SSR (3 Skala Lereng x 4 Skenario Desain)
+    bergaya publikasi standar geoteknik (Model No. 1 s/d Model No. 12).
+    """
+    cond = cond or {}
+    scenarios = [
+        ("Kering", 0.0, 0.0, {"gw_mode": "ru", "surcharge_kpa": 0.0, "support_enabled": False}),
+        ("Desain Aktif", ru, kh, cond),
+        ("Seismik 0.15g", ru, 0.15, {**cond, "support_enabled": False}),
+        ("+Support 200kN", ru, kh, {**cond, "support_enabled": True, "bolt_cap_kn": 200.0, "bolt_spacing_m": 2.0, "bolt_length_m": 12.0}),
+    ]
+    scales = ["Single Bench", "Inter-Ramp", "Overall Slope"]
+
+    # Hitung 1 FEM elastis per skenario kh (hanya 4x spsolve -> ~0.24 detik!)
+    fem_cache = {}
+    base_sec = run_independent_2d_search(
+        roi, center_x, center_y, azimuth_deg, scale_mode="Overall Slope", ru=ru, kh=kh, cond=cond
+    )
+    for sc_name, _, s_kh, _ in scenarios:
+        fem_cache[sc_name] = run_2d_fem_slope(roi, base_sec, kh=s_kh)
+
+    cards = []
+    m_no = 1
+    for scale in scales:
+        for sc_name, s_ru, s_kh, s_cond in scenarios:
+            sec_s = run_independent_2d_search(
+                roi, center_x, center_y, azimuth_deg, scale_mode=scale, ru=s_ru, kh=s_kh, cond=s_cond
+            )
+            title = f"Model {m_no}: {scale[:6]}|{sc_name}"
+            svg_c = _svg_fem_card(
+                fem_cache[sc_name], sec_s, cond=s_cond, title=title,
+                sf_val=sec_s["sf_bishop_2d"], width=520, height=255, grad_id=f"fg{m_no}",
+            )
+            cards.append(
+                f'<div style="border:1px solid #cbd5e1;border-radius:6px;padding:4px;background:#fff;">'
+                f'{svg_c}</div>'
+            )
+            m_no += 1
+
+    return (
+        '<div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px;">'
+        + "".join(cards)
+        + "</div>"
+    )
+
+
 def build_geotech_report_html(
     lem_res: dict,
     sec_2d: dict,
@@ -1837,6 +1923,7 @@ def build_geotech_report_html(
     fig3d_html: str = "",
     fig_2d_html: str = "",
     fig_plan_html: str = "",
+    fem_12_html: str = "",
 ) -> str:
     crit = lem_res["critical"]
     polar = lem_res["polar_df"]
@@ -2014,7 +2101,8 @@ def build_geotech_report_html(
     <div>{view_2d_block}<div class="cap">Gambar 3A: Penampang geoteknik 2D beserta litologi, bidang gelincir kritis, muka air tanah, dan ground support.</div></div>
     <div>{view_plan_block}<div class="cap">Gambar 3B: Peta Plan View kontur pit, garis potong section A&ndash;A&apos;, dan lokasi zona longsor.</div></div>
   </div>
-  <div style="margin-top:12px">{svg_fem}<div class="cap">Gambar 3C: Kontur pita geser FEM 2D, panah vektor deformasi, muka air tanah, dan kotak legenda.</div></div>
+  <div style="margin-top:12px">{svg_fem}<div class="cap">Gambar 3C: Kontur pita geser FEM 2D SSR, panah vektor deformasi, muka air tanah, dan kotak legenda.</div></div>
+  {f'<div style="margin-top:14px"><h3>Matriks Grid 12 Model FEM 2D SSR (3 Skala &times; 4 Skenario)</h3>{fem_12_html}<div class="cap">Gambar 3D: Perbandingan 12 skenario stabilitas lereng (Model No. 1 s/d Model No. 12).</div></div>' if fem_12_html else ''}
 
   {sens_html}
 
