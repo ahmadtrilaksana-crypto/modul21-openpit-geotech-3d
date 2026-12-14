@@ -26,6 +26,7 @@ from pit_slope_engine import (
     run_independent_2d_search,
     build_multi_scale_summary,
     build_sensitivity_matrix,
+    _svg_fem_card,
     run_2d_fem_slope,
     export_slip_obj,
     export_slip_dxf,
@@ -754,11 +755,19 @@ with tab3:
         line=dict(color="#38bdf8", width=3), name="Profil Lereng DTM",
     ))
     fig_fem.update_layout(
-        height=470, template="plotly_dark",
+        height=440, template="plotly_dark",
         xaxis_title="Jarak Cross-Section (m)", yaxis_title="Elevasi (m)",
         margin=dict(l=10, r=10, t=20, b=10),
     )
-    st.plotly_chart(fig_fem, use_container_width=True)
+    fem_card_svg = _svg_fem_card(
+        fem_2d, sec_2d, cond=cond_dict,
+        title=f"FEM 2D (Az {crit['azimuth_deg']:.0f}°)",
+        sf_val=sec_2d["sf_bishop_2d"],
+    )
+    st.markdown("**Kartu Kontur Pita Geser FEM 2D + Vektor Deformasi (Gaya Publikasi):**")
+    st.components.v1.html(f'<div style="background:#fff;padding:6px;border-radius:8px;">{fem_card_svg}</div>', height=350)
+    with st.expander("🔍 Inspeksi Interaktif Titik & Elemen FEM 2D", expanded=False):
+        st.plotly_chart(fig_fem, use_container_width=True)
 
 # ---------------------------------------------------------------------------
 # TAB 4: EKSPOR MESH, CSV & LAPORAN
@@ -796,6 +805,10 @@ with tab4:
     polar_csv = polar_df.to_csv(index=False).encode("utf-8")
     slices_csv = sec_2d["slices_df"].to_csv(index=False).encode("utf-8")
     ms_csv = multi_scale_df.to_csv(index=False).encode("utf-8")
+    fig3d_rep = go.Figure(fig3d)
+    fig3d_rep.update_layout(height=400, margin=dict(l=0, r=0, t=6, b=0))
+    fig3d_rep_html = fig3d_rep.to_html(full_html=False, include_plotlyjs="cdn", config={"displayModeBar": False})
+
     report_html_str = build_geotech_report_html(
         lem_3d, active_2d, fem_2d, ru_val, kh_val,
         cond=cond_dict,
@@ -803,6 +816,7 @@ with tab4:
         report_scope=rep_scope,
         roi=roi_m,
         sens_df=sens_df,
+        fig3d_html=fig3d_rep_html,
     )
     report_html = report_html_str.encode("utf-8")
 
