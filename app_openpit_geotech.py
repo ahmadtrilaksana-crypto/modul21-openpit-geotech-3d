@@ -24,6 +24,7 @@ from pit_slope_engine import (
     run_3d_lem_analysis,
     run_auto_2d_lem,
     run_independent_2d_search,
+    build_multi_scale_summary,
     run_2d_fem_slope,
     export_slip_obj,
     export_slip_dxf,
@@ -169,26 +170,72 @@ roi_box = {
 }
 
 st.sidebar.header("⚙️ 3. Parameter Analisa 3D & 2D")
-ru_val = st.sidebar.slider("Pore Pressure Ratio (ru):", 0.0, 0.50, 0.15, 0.05)
 kh_val = st.sidebar.slider("Koefisien Seismik (kh, g):", 0.0, 0.30, 0.05, 0.01)
 az_step = st.sidebar.selectbox("Step Azimuth Pencarian 3D (°):", [10, 15, 20, 30], index=1)
 grid_n = st.sidebar.selectbox("Resolusi Grid ROI (N×N):", [28, 36, 44], index=1)
+
+st.sidebar.header("💧 4. Air Tanah, Beban & Ground Support")
+gw_choice = st.sidebar.selectbox(
+    "Model Air Tanah:",
+    ["Pore Pressure Ratio (ru)", "Muka Air Tanah (Kedalaman dari DTM)", "Elevasi Muka Air Konstan (Z)"],
+)
+ru_val = 0.15
+gw_depth_m = 8.0
+gw_elev_m = float(0.5 * (rz[0] + rz[1]))
+if gw_choice.startswith("Pore"):
+    gw_mode = "ru"
+    ru_val = st.sidebar.slider("Pore Pressure Ratio (ru):", 0.0, 0.50, 0.15, 0.05)
+elif gw_choice.startswith("Muka"):
+    gw_mode = "depth"
+    gw_depth_m = st.sidebar.slider("Kedalaman Muka Air di Bawah DTM (m):", 0.0, 40.0, 8.0, 1.0)
+else:
+    gw_mode = "elev"
+    gw_elev_m = st.sidebar.slider("Elevasi Muka Air Tanah Z (m):", float(rz[0]), float(rz[1]), float(0.5 * (rz[0] + rz[1])), 1.0)
+
+surcharge_kpa = st.sidebar.slider("Beban Luar / Surcharge (kPa, Truk/Stockpile):", 0.0, 200.0, 0.0, 10.0)
+surcharge_elev_min = float(rz[0] + 0.65 * (rz[1] - rz[0]))
+if surcharge_kpa > 0.0:
+    surcharge_elev_min = st.sidebar.slider(
+        "Zona Elevasi Beban (Z ≥ m):", float(rz[0]), float(rz[1]), surcharge_elev_min, 1.0
+    )
+
+support_enabled = st.sidebar.checkbox("Aktifkan Ground Support (Rock Bolt / Soil Nail)", value=False)
+bolt_cap_kn, bolt_spacing_m, bolt_length_m, bolt_angle_deg = 150.0, 2.5, 12.0, 15.0
+if support_enabled:
+    bolt_cap_kn = st.sidebar.slider("Kapasitas Tarik Baut (kN):", 50.0, 400.0, 150.0, 25.0)
+    bolt_spacing_m = st.sidebar.slider("Spasi Baut Sx = Sy (m):", 1.0, 5.0, 2.5, 0.5)
+    bolt_length_m = st.sidebar.slider("Panjang Baut (m):", 4.0, 25.0, 12.0, 1.0)
+    bolt_angle_deg = st.sidebar.slider("Sudut Pasang Baut (°):", 0.0, 45.0, 15.0, 5.0)
+
+cond_dict = {
+    "gw_mode": gw_mode,
+    "ru": ru_val,
+    "gw_depth_m": gw_depth_m,
+    "gw_elev_m": gw_elev_m,
+    "surcharge_kpa": surcharge_kpa,
+    "surcharge_elev_min": surcharge_elev_min,
+    "support_enabled": support_enabled,
+    "bolt_cap_kn": bolt_cap_kn,
+    "bolt_spacing_m": bolt_spacing_m,
+    "bolt_length_m": bolt_length_m,
+    "bolt_angle_deg": bolt_angle_deg,
+}
 
 
 # ---------------------------------------------------------------------------
 # CACHED COMPUTATION
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner="Memotong DTM & Block Model serta menjalankan 3D LEM Multi-Arah...")
-def _run_3d_stage(dtm_df, bm_df, roi_box, grid_n, az_step, ru, kh, _roi_solid=None, roi_solid_sig=""):
+def _run_3d_stage(dtm_df, bm_df, roi_box, grid_n, az_step, ru, kh, cond, _roi_solid=None, roi_solid_sig=""):
     roi_m = prepare_roi_model(dtm_df, bm_df, roi_box, roi_solid=_roi_solid, grid_n=grid_n)
-    lem_3d = run_3d_lem_analysis(roi_m, azimuth_step=az_step, ru=ru, kh=kh)
+    lem_3d = run_3d_lem_analysis(roi_m, azimuth_step=az_step, ru=ru, kh=kh, cond=cond)
     return roi_m, lem_3d
 
 
 try:
     roi_sig = f"{len(roi_solid_parsed['verts'])}" if roi_solid_parsed is not None else "box"
     roi_m, lem_3d = _run_3d_stage(
-        dtm_df, bm_df, roi_box, grid_n, az_step, ru_val, kh_val, _roi_solid=roi_solid_parsed, roi_solid_sig=roi_sig
+        dtm_df, bm_df, roi_box, grid_n, az_step, ru_val, kh_val, cond_dict, _roi_solid=roi_solid_parsed, roi_solid_sig=roi_sig
     )
 except Exception as exc:
     st.error(f"Gagal menjalankan analisa geoteknik: {exc}")
@@ -213,7 +260,7 @@ if az_mode.startswith("Pilih") and len(avail_az) > 0:
 else:
     crit = lem_3d["critical"]
 
-sec_2d = run_auto_2d_lem(roi_m, crit, ru=ru_val, kh=kh_val)
+sec_2d = run_auto_2d_lem(roi_m, crit, ru=ru_val, kh=kh_val, cond=cond_dict)
 fem_2d = run_2d_fem_slope(roi_m, sec_2d, kh=kh_val)
 polar_df = lem_3d["polar_df"]
 
@@ -420,7 +467,7 @@ with tab2:
 
         active_2d = run_independent_2d_search(
             roi_m, center_x=off_x, center_y=off_y, azimuth_deg=float(az_2d),
-            scale_mode=scale_2d, ru=ru_val, kh=kh_val,
+            scale_mode=scale_2d, ru=ru_val, kh=kh_val, cond=cond_dict,
         )
         sec_title = f"Analisa 2D Mandiri ({scale_2d} | Azimuth {az_2d}°)"
     else:
@@ -488,6 +535,51 @@ with tab2:
                 x=dist[act2], y=zs[act2], mode="lines",
                 name=f"Bidang Kritis (SF={active_2d['sf_bishop_2d']:.3f})",
                 line=dict(color="#ef4444", width=3.5),
+            ))
+
+        # Garis Muka Air Tanah (Water Table) jika aktif
+        if gw_mode == "depth":
+            fig2d.add_trace(go.Scatter(
+                x=dist, y=zd - gw_depth_m, mode="lines",
+                name=f"Muka Air Tanah (-{gw_depth_m:.0f}m)",
+                line=dict(color="#0ea5e9", width=2, dash="dashdot"),
+            ))
+        elif gw_mode == "elev":
+            fig2d.add_trace(go.Scatter(
+                x=dist, y=np.full_like(dist, gw_elev_m), mode="lines",
+                name=f"Muka Air Tanah (Z={gw_elev_m:.1f}m)",
+                line=dict(color="#0ea5e9", width=2, dash="dashdot"),
+            ))
+
+        # Penanda Beban Luar (Surcharge Load) jika > 0
+        if surcharge_kpa > 0.0:
+            m_q = zd >= surcharge_elev_min
+            if np.any(m_q):
+                fig2d.add_trace(go.Scatter(
+                    x=dist[m_q], y=zd[m_q] + 1.5, mode="markers",
+                    marker=dict(color="#f97316", size=8, symbol="triangle-down"),
+                    name=f"Surcharge Load ({surcharge_kpa:.0f} kPa)",
+                ))
+
+        # Garis Ground Support (Rock Bolt / Soil Nail) jika aktif
+        if support_enabled and np.any(act2):
+            d_act2 = dist[act2]
+            z_act2 = zd[act2]
+            step_b = max(1, len(d_act2) // 6)
+            bx_l, bz_l = [], []
+            th_b = math.radians(bolt_angle_deg)
+            for bi in range(0, len(d_act2), step_b):
+                d0, z0_b = float(d_act2[bi]), float(z_act2[bi])
+                # Arah masuk ke dalam lereng (berlawanan kemiringan lokal)
+                slope_dir = -1.0 if (len(zd) > 2 and zd[-1] < zd[0]) else 1.0
+                d1 = d0 + slope_dir * bolt_length_m * math.cos(th_b)
+                z1_b = z0_b - bolt_length_m * math.sin(th_b)
+                bx_l.extend([d0, d1, None])
+                bz_l.extend([z0_b, z1_b, None])
+            fig2d.add_trace(go.Scatter(
+                x=bx_l, y=bz_l, mode="lines",
+                line=dict(color="#22c55e", width=2.5),
+                name=f"Ground Support ({bolt_cap_kn:.0f} kN, L={bolt_length_m:.0f}m)",
             ))
 
         if active_2d.get("center_2d") is not None:
@@ -672,11 +764,39 @@ with tab3:
 # ---------------------------------------------------------------------------
 with tab4:
     st.subheader("Ekspor Hasil Analisa Geoteknik Open Pit 2D & 3D")
+    rb4 = roi_m["roi_box"]
+    sec_cx = float(locals().get("off_x", 0.5 * (rb4["x_min"] + rb4["x_max"])))
+    sec_cy = float(locals().get("off_y", 0.5 * (rb4["y_min"] + rb4["y_max"])))
+    sec_az = float(locals().get("az_2d", crit["azimuth_deg"]))
+
+    rep_scope = st.radio(
+        "Cakupan Laporan Geoteknik:",
+        [
+            "Lengkap (Single Bench + Inter-Ramp + Overall Slope + 3D)",
+            "Khusus Single Bench & Section 2D",
+            "Khusus Overall Slope 3D",
+        ],
+        horizontal=True,
+    )
+    multi_scale_df = build_multi_scale_summary(
+        roi_m, center_x=sec_cx, center_y=sec_cy, azimuth_deg=sec_az,
+        ru=ru_val, kh=kh_val, cond=cond_dict,
+    )
+
+    st.markdown("### Rekapitulasi Stabilitas Multi-Skala (Single Bench / Inter-Ramp / Overall)")
+    st.dataframe(multi_scale_df, use_container_width=True)
+
     obj_bytes = export_slip_obj(roi_m, crit)
     dxf_bytes = export_slip_dxf(roi_m, crit)
     polar_csv = polar_df.to_csv(index=False).encode("utf-8")
     slices_csv = sec_2d["slices_df"].to_csv(index=False).encode("utf-8")
-    report_html = build_geotech_report_html(lem_3d, sec_2d, fem_2d, ru_val, kh_val).encode("utf-8")
+    ms_csv = multi_scale_df.to_csv(index=False).encode("utf-8")
+    report_html = build_geotech_report_html(
+        lem_3d, active_2d, fem_2d, ru_val, kh_val,
+        cond=cond_dict,
+        multi_scale_df=multi_scale_df if not rep_scope.endswith("3D") else None,
+        report_scope=rep_scope,
+    ).encode("utf-8")
 
     e1, e2, e3 = st.columns(3)
     e1.download_button(
@@ -692,7 +812,7 @@ with tab4:
         file_name="Laporan_Geotech_OpenPit_Modul21.html", mime="text/html", use_container_width=True,
     )
 
-    e4, e5 = st.columns(2)
+    e4, e5, e6 = st.columns(3)
     e4.download_button(
         "🧭 Download Tabel Polar SF 0°–360° (.CSV)", data=polar_csv,
         file_name="Polar_SF_0_360_Modul21.csv", mime="text/csv", use_container_width=True,
@@ -700,6 +820,10 @@ with tab4:
     e5.download_button(
         "📊 Download Tabel Irisan 2D (.CSV)", data=slices_csv,
         file_name="CrossSection_2D_Slices_Modul21.csv", mime="text/csv", use_container_width=True,
+    )
+    e6.download_button(
+        "📑 Download Rekap Multi-Skala (.CSV)", data=ms_csv,
+        file_name="Rekap_MultiSkala_Modul21.csv", mime="text/csv", use_container_width=True,
     )
 
     st.markdown("### Ringkasan Tabel Multi-Arah (0°–360°)")
