@@ -9,6 +9,7 @@ import math
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from scipy.interpolate import RegularGridInterpolator
 import streamlit as st
 
 from core.auth_portal import check_authentication, render_auth_sidebar
@@ -16,6 +17,8 @@ from pit_geotech_sample import generate_demo_openpit_data, load_integrated_modul
 from pit_slope_engine import (
     standardize_block_model,
     parse_dtm_file,
+    parse_str_lines,
+    clip_str_lines_to_roi,
     parse_roi_solid_file,
     prepare_roi_model,
     run_3d_lem_analysis,
@@ -74,6 +77,7 @@ data_src = st.sidebar.radio(
 )
 
 roi_solid_parsed = None
+str_lines_df = None
 if data_src.startswith("Demo 1"):
     demo = generate_demo_openpit_data(seed=42)
     dtm_df = demo["dtm_df"]
@@ -82,6 +86,7 @@ if data_src.startswith("Demo 1"):
 elif data_src.startswith("Demo 2"):
     demo = load_integrated_modul20_modul08_data()
     dtm_df = demo["dtm_df"]
+    str_lines_df = demo.get("str_df")
     bm_df = demo["block_model_df"]
     init_roi = demo["default_roi"]
 else:
@@ -101,7 +106,10 @@ else:
         else:
             bm_raw = pd.read_csv(up_bm, sep=None, engine="python")
         bm_df = standardize_block_model(bm_raw)
-        dtm_df = parse_dtm_file(up_dtm.getvalue(), up_dtm.name)
+        dtm_bytes = up_dtm.getvalue()
+        dtm_df = parse_dtm_file(dtm_bytes, up_dtm.name)
+        if up_dtm.name.lower().endswith((".str", ".dtm")):
+            str_lines_df = parse_str_lines(dtm_bytes)
     except Exception as exc:
         st.error(f"Gagal membaca file input: {exc}")
         st.stop()
@@ -220,21 +228,27 @@ tab1, tab2, tab3, tab4 = st.tabs([
 # TAB 1: 3D VIEWER
 # ---------------------------------------------------------------------------
 with tab1:
-    c_opt1, c_opt2, c_opt3, c_opt4, c_opt5 = st.columns([1.4, 1.0, 1.0, 1.0, 1.0])
+    c_opt1, c_opt2, c_opt3, c_opt4, c_opt5, c_opt6 = st.columns([1.3, 1.0, 1.0, 1.0, 1.0, 0.9])
     surf_mode = c_opt1.selectbox(
         "Pewarnaan Permukaan Lereng:",
         ["Heatmap Hazard (SF Zona)", "Litologi (Block Model)", "RMR89", "Elevasi Topografi (Z)"],
     )
     show_slip = c_opt2.checkbox("Bidang Gelincir Kritis 3D", value=True)
     show_arrow = c_opt3.checkbox("Panah Vektor Longsor", value=True)
-    show_roi_box = c_opt4.checkbox("Wireframe Solid ROI", value=True)
-    z_scale = c_opt5.slider("Z-Scale 3D:", 1.0, 3.0, 1.4, 0.2)
+    show_str = c_opt4.checkbox("Garis Jenjang (.STR)", value=True)
+    show_roi_box = c_opt5.checkbox("Wireframe Solid ROI", value=True)
+    z_scale = c_opt6.slider("Z-Scale 3D:", 1.0, 3.0, 1.4, 0.2)
 
     fig3d = go.Figure()
     gx, gy, z_dtm = roi_m["gx"], roi_m["gy"], roi_m["z_dtm"]
+    vgx, vgy, vz_dtm = roi_m["vis_gx"], roi_m["vis_gy"], roi_m["vis_z_dtm"]
 
     if surf_mode == "Heatmap Hazard (SF Zona)":
-        hz = np.clip(lem_3d["hazard_sf"], 0.5, 2.5)
+        hz_interp = RegularGridInterpolator(
+            (roi_m["ys"], roi_m["xs"]), lem_3d["hazard_sf"], bounds_error=False, fill_value=30.0
+        )
+        hz_vis = hz_interp(np.column_stack([vgy.ravel(), vgx.ravel()])).reshape(vgx.shape)
+        hz = np.clip(hz_vis, 0.5, 2.5)
         colorscale = [
             [0.0, "#dc2626"],   # < 1.2 Kritis
             [0.35, "#ef4444"],
@@ -244,19 +258,19 @@ with tab1:
             [1.0, "#15803d"],
         ]
         fig3d.add_trace(go.Surface(
-            x=gx, y=gy, z=z_dtm, surfacecolor=hz,
+            x=vgx, y=vgy, z=vz_dtm, surfacecolor=hz,
             colorscale=colorscale, cmin=0.5, cmax=2.5,
             colorbar=dict(title="SF Lokal", x=1.02),
             name="Lereng (Hazard SF)", opacity=0.92,
             hovertemplate="X: %{x:.1f}<br>Y: %{y:.1f}<br>Z: %{z:.1f}m<br>SF Min Lokal: %{surfacecolor:.2f}<extra></extra>",
         ))
     elif surf_mode == "Litologi (Block Model)":
-        lith_grid = roi_m["surf_lith"]
+        lith_grid = roi_m["vis_lith"]
         uniq_l = sorted(list(set(lith_grid.ravel())))
         l_map = {name: i for i, name in enumerate(uniq_l)}
         l_num = np.vectorize(l_map.get)(lith_grid)
         fig3d.add_trace(go.Surface(
-            x=gx, y=gy, z=z_dtm, surfacecolor=l_num,
+            x=vgx, y=vgy, z=vz_dtm, surfacecolor=l_num,
             colorscale="Portland", showscale=False,
             name="Lereng (Litologi)", opacity=0.92,
             text=lith_grid,
@@ -264,16 +278,25 @@ with tab1:
         ))
     elif surf_mode == "RMR89":
         fig3d.add_trace(go.Surface(
-            x=gx, y=gy, z=z_dtm, surfacecolor=roi_m["surf_rmr"],
+            x=vgx, y=vgy, z=vz_dtm, surfacecolor=roi_m["vis_rmr"],
             colorscale="Viridis", colorbar=dict(title="RMR89", x=1.02),
             name="Lereng (RMR89)", opacity=0.92,
         ))
     else:
         fig3d.add_trace(go.Surface(
-            x=gx, y=gy, z=z_dtm, colorscale="Earth",
+            x=vgx, y=vgy, z=vz_dtm, colorscale="Earth",
             colorbar=dict(title="Elev Z (m)", x=1.02),
             name="Lereng (Elevasi Z)", opacity=0.92,
         ))
+
+    if show_str and str_lines_df is not None and len(str_lines_df) > 0:
+        lx, ly, lz = clip_str_lines_to_roi(str_lines_df, roi_m["roi_box"])
+        if len(lx) > 0:
+            fig3d.add_trace(go.Scatter3d(
+                x=lx, y=ly, z=[z + 0.35 if z is not None else None for z in lz],
+                mode="lines", line=dict(color="#e2e8f0", width=2.2),
+                name="Garis Jenjang & Ramp (.STR)",
+            ))
 
     if show_slip:
         z_sl_plot = np.where(crit["active"], crit["z_slip"], np.nan)
