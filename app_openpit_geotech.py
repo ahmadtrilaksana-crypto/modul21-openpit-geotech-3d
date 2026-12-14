@@ -178,24 +178,42 @@ grid_n = st.sidebar.selectbox("Resolusi Grid ROI (N×N):", [28, 36, 44], index=1
 # CACHED COMPUTATION
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner="Memotong DTM & Block Model serta menjalankan 3D LEM Multi-Arah...")
-def _run_full_pipeline(dtm_df, bm_df, roi_box, grid_n, az_step, ru, kh, _roi_solid=None, roi_solid_sig=""):
+def _run_3d_stage(dtm_df, bm_df, roi_box, grid_n, az_step, ru, kh, _roi_solid=None, roi_solid_sig=""):
     roi_m = prepare_roi_model(dtm_df, bm_df, roi_box, roi_solid=_roi_solid, grid_n=grid_n)
     lem_3d = run_3d_lem_analysis(roi_m, azimuth_step=az_step, ru=ru, kh=kh)
-    sec_2d = run_auto_2d_lem(roi_m, lem_3d["critical"], ru=ru, kh=kh)
-    fem_2d = run_2d_fem_slope(roi_m, sec_2d, kh=kh)
-    return roi_m, lem_3d, sec_2d, fem_2d
+    return roi_m, lem_3d
 
 
 try:
     roi_sig = f"{len(roi_solid_parsed['verts'])}" if roi_solid_parsed is not None else "box"
-    roi_m, lem_3d, sec_2d, fem_2d = _run_full_pipeline(
+    roi_m, lem_3d = _run_3d_stage(
         dtm_df, bm_df, roi_box, grid_n, az_step, ru_val, kh_val, _roi_solid=roi_solid_parsed, roi_solid_sig=roi_sig
     )
 except Exception as exc:
     st.error(f"Gagal menjalankan analisa geoteknik: {exc}")
     st.stop()
 
-crit = lem_3d["critical"]
+avail_az = sorted(list(lem_3d["by_azimuth"].keys()))
+az_mode = st.sidebar.radio(
+    "Fokus Arah Gelincir (Azimuth):",
+    ["Otomatis (Paling Kritis)", "Pilih Azimuth Manual (0°–360°)"],
+)
+if az_mode.startswith("Pilih") and len(avail_az) > 0:
+    def _az_label(a: int) -> str:
+        dirs = {0: "Utara", 45: "Timur Laut", 90: "Timur", 135: "Tenggara", 180: "Selatan", 225: "Barat Daya", 270: "Barat", 315: "Barat Laut"}
+        d_txt = f" ({dirs[a]})" if a in dirs else ""
+        sf_a = lem_3d["by_azimuth"][a]["sf_bishop"]
+        return f"{a}°{d_txt} — SF {sf_a:.3f}"
+
+    crit_az_int = int(lem_3d["critical"]["azimuth_deg"])
+    def_idx = avail_az.index(crit_az_int) if crit_az_int in avail_az else 0
+    sel_az = st.sidebar.selectbox("Pilih Arah Gelincir (°):", avail_az, index=def_idx, format_func=_az_label)
+    crit = lem_3d["by_azimuth"][sel_az]
+else:
+    crit = lem_3d["critical"]
+
+sec_2d = run_auto_2d_lem(roi_m, crit, ru=ru_val, kh=kh_val)
+fem_2d = run_2d_fem_slope(roi_m, sec_2d, kh=kh_val)
 polar_df = lem_3d["polar_df"]
 
 # ---------------------------------------------------------------------------
