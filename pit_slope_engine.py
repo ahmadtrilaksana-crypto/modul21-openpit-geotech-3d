@@ -839,10 +839,257 @@ def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 
         "ys": ys_line,
         "z_dtm": z_dtm_2d,
         "z_slip": z_slip_2d,
-        "sf_bishop_2d": round(float(np.clip(f_b, 0.15, 9.99)), 3),
-        "sf_janbu_2d": round(float(np.clip(f_j, 0.15, 9.99)), 3),
-        "sf_mp_2d": round(float(np.clip(f_mp, 0.15, 9.99)), 3),
+        "sf_bishop_2d": round(float(np.clip(f_b, 0.15, 30.0)), 3),
+        "sf_janbu_2d": round(float(np.clip(f_j, 0.15, 30.0)), 3),
+        "sf_mp_2d": round(float(np.clip(f_mp, 0.15, 30.0)), 3),
         "slices_df": slices_df,
+    }
+
+
+def _eval_2d_circle_lem(
+    dist_2d: np.ndarray,
+    xs_line: np.ndarray,
+    ys_line: np.ndarray,
+    z_dtm_2d: np.ndarray,
+    roi: dict,
+    dc: float,
+    zc: float,
+    radius: float,
+    ru: float = 0.15,
+    kh: float = 0.05,
+    min_depth: float = 1.5,
+):
+    """Evaluasi 1 lingkaran gelincir 2D (Bishop, Janbu, Morgenstern-Price)."""
+    z_roi_min = float(roi["roi_box"]["z_min"]) - 5.0
+    rad_term = radius ** 2 - (dist_2d - dc) ** 2
+    valid = rad_term > 0.0
+    if np.sum(valid) < 7:
+        return None
+    z_slip = np.full_like(z_dtm_2d, np.nan)
+    z_slip[valid] = zc - np.sqrt(rad_term[valid])
+
+    act = valid & (z_slip < z_dtm_2d - 0.35) & (z_slip >= z_roi_min)
+    if np.sum(act) < 7:
+        return None
+    # Pastikan kontigu (ambil segmen kontigu terpanjang jika ada 2 bukit)
+    idx_act = np.where(act)[0]
+    splits = np.where(np.diff(idx_act) > 1)[0] + 1
+    groups = np.split(idx_act, splits)
+    best_grp = max(groups, key=len)
+    if len(best_grp) < 7:
+        return None
+
+    act_clean = np.zeros_like(act, dtype=bool)
+    act_clean[best_grp] = True
+    max_depth = float(np.max(z_dtm_2d[act_clean] - z_slip[act_clean]))
+    if max_depth < min_depth:
+        return None
+
+    d_act = dist_2d[act_clean]
+    zd_act = z_dtm_2d[act_clean]
+    zs_act = z_slip[act_clean]
+    x_act = xs_line[act_clean]
+    y_act = ys_line[act_clean]
+
+    n_sl = len(d_act) - 1
+    b = np.diff(d_act)
+    z_top_mid = 0.5 * (zd_act[:-1] + zd_act[1:])
+    z_bot_mid = 0.5 * (zs_act[:-1] + zs_act[1:])
+    h_mid = np.maximum(0.25, z_top_mid - z_bot_mid)
+    dz_sl = np.diff(zs_act)
+    alpha = np.arctan(-dz_sl / np.maximum(b, 0.1))
+
+    x_mid = 0.5 * (x_act[:-1] + x_act[1:])
+    y_mid = 0.5 * (y_act[:-1] + y_act[1:])
+    bm = roi["bm_clip"]
+    _, b_idx = roi["bm_tree"].query(np.column_stack([x_mid, y_mid, z_bot_mid * 2.0]), k=1)
+
+    c_sl = bm["c"].values[b_idx]
+    phi_sl = np.radians(bm["phi"].values[b_idx])
+    tan_phi = np.tan(phi_sl)
+    gam_sl = bm["density"].values[b_idx]
+    lith_sl = bm["Litologi"].to_numpy(dtype=str)[b_idx]
+
+    w_sl = gam_sl * h_mid * b
+    sin_a = np.sin(alpha)
+    cos_a = np.cos(alpha)
+    if np.sum(w_sl * sin_a) <= 0.0:
+        return None
+    drv = float(np.sum(w_sl * (sin_a + kh * cos_a)))
+    if drv <= 1e-3:
+        return None
+
+    # 2D Bishop Simplified
+    f_b = 1.5
+    for _ in range(10):
+        ma = np.maximum(0.2, cos_a + (sin_a * tan_phi) / max(0.15, f_b))
+        res = float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi) / ma))
+        f_new = res / drv
+        if abs(f_new - f_b) < 1e-3:
+            f_b = f_new
+            break
+        f_b = 0.5 * (f_b + f_new)
+
+    # 2D Janbu Simplified
+    drv_j = float(np.sum(w_sl * (np.tan(alpha) + kh)))
+    if drv_j > 1e-3:
+        na = np.maximum(0.2, cos_a ** 2 * (1.0 + np.tan(alpha) * tan_phi / max(0.2, f_b)))
+        f_j = 1.04 * float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi) / na)) / drv_j
+    else:
+        f_j = f_b * 0.96
+
+    # 2D Morgenstern-Price (GLE)
+    s_norm = np.linspace(0.0, 1.0, n_sl)
+    f_sin = np.sin(np.pi * s_norm)
+    lam = 0.25
+    f_mp = f_b
+    for _ in range(6):
+        psi = np.arctan(lam * f_sin)
+        ma_mp = np.maximum(0.2, cos_a + (sin_a * tan_phi) / max(0.15, f_mp) - 0.12 * np.sin(psi))
+        res_mp = float(np.sum((c_sl * b + w_sl * (1.0 - ru) * tan_phi * np.cos(psi)) / ma_mp))
+        f_mp = res_mp / drv
+        lam = float(np.clip(0.35 * (f_mp - f_j), -0.4, 0.6))
+
+    z_slip_clean = np.where(act_clean, z_slip, np.nan)
+    slices_df = pd.DataFrame({
+        "Slice": np.arange(1, n_sl + 1),
+        "Dist_m": np.round(0.5 * (d_act[:-1] + d_act[1:]), 2),
+        "Height_m": np.round(h_mid, 2),
+        "Alpha_deg": np.round(np.degrees(alpha), 2),
+        "Litologi": lith_sl,
+        "c_kPa": np.round(c_sl, 2),
+        "phi_deg": np.round(np.degrees(phi_sl), 2),
+        "Weight_kNm": np.round(w_sl, 1),
+    })
+
+    return {
+        "sf_bishop_2d": round(float(np.clip(f_b, 0.15, 30.0)), 3),
+        "sf_janbu_2d": round(float(np.clip(f_j, 0.15, 30.0)), 3),
+        "sf_mp_2d": round(float(np.clip(f_mp, 0.15, 30.0)), 3),
+        "max_depth_m": round(max_depth, 2),
+        "dc": float(dc),
+        "zc": float(zc),
+        "radius": float(radius),
+        "z_slip": z_slip_clean,
+        "slices_df": slices_df,
+    }
+
+
+def run_independent_2d_search(
+    roi: dict,
+    center_x: float,
+    center_y: float,
+    azimuth_deg: float,
+    scale_mode: str = "Single Bench",
+    ru: float = 0.15,
+    kh: float = 0.05,
+) -> dict:
+    """
+    Pencarian lingkaran kritis 2D mandiri (Single Bench / Inter-Ramp / Overall Slope)
+    di atas garis penampang A-A' yang dapat digeser dan diputar bebas.
+    """
+    th = math.radians(float(azimuth_deg))
+    ux, uy = math.sin(th), math.cos(th)
+    rb = roi["roi_box"]
+    span = math.hypot(rb["x_max"] - rb["x_min"], rb["y_max"] - rb["y_min"]) * 0.55
+    s_vals = np.linspace(-span, span, 110)
+    xs_line = center_x + s_vals * ux
+    ys_line = center_y + s_vals * uy
+
+    in_box = (
+        (xs_line >= rb["x_min"]) & (xs_line <= rb["x_max"]) &
+        (ys_line >= rb["y_min"]) & (ys_line <= rb["y_max"])
+    )
+    if np.sum(in_box) < 20:
+        in_box = np.ones_like(s_vals, dtype=bool)
+    s_vals = s_vals[in_box]
+    xs_line = np.clip(xs_line[in_box], rb["x_min"], rb["x_max"])
+    ys_line = np.clip(ys_line[in_box], rb["y_min"], rb["y_max"])
+    dist_2d = s_vals - s_vals[0]
+
+    dtm_interp = RegularGridInterpolator(
+        (roi["ys"], roi["xs"]), roi["z_dtm"], bounds_error=False, fill_value=None
+    )
+    z_dtm_2d = dtm_interp(np.column_stack([ys_line, xs_line]))
+
+    # Skala radius pencarian berdasarkan mode
+    if scale_mode == "Single Bench":
+        r_list = [8.0, 12.0, 16.0, 22.0]
+        min_depth = 1.2
+        zc_offsets = [0.65, 0.85]
+    elif scale_mode == "Inter-Ramp":
+        r_list = [24.0, 34.0, 46.0, 60.0]
+        min_depth = 3.0
+        zc_offsets = [0.60, 0.80]
+    else:  # Overall Slope
+        r_list = [60.0, 82.0, 108.0, 138.0]
+        min_depth = 5.0
+        zc_offsets = [0.55, 0.75]
+
+    d_len = float(dist_2d[-1] - dist_2d[0])
+    dc_list = np.linspace(dist_2d[0] + 0.15 * d_len, dist_2d[-1] - 0.15 * d_len, 12)
+
+    candidates = []
+    search_pts = []
+    for dc in dc_list:
+        z_loc = float(np.interp(dc, dist_2d, z_dtm_2d))
+        for r_val in r_list:
+            for zoff in zc_offsets:
+                zc = z_loc + zoff * r_val
+                res = _eval_2d_circle_lem(
+                    dist_2d, xs_line, ys_line, z_dtm_2d, roi,
+                    dc, zc, r_val, ru=ru, kh=kh, min_depth=min_depth
+                )
+                if res is not None:
+                    candidates.append(res)
+                    search_pts.append((dc, zc, res["sf_bishop_2d"]))
+
+    if not candidates:
+        # Fallback pakai auto 2D jika penampang datar
+        return {
+            "found": False,
+            "dist": dist_2d, "xs": xs_line, "ys": ys_line, "z_dtm": z_dtm_2d,
+            "z_slip": np.full_like(z_dtm_2d, np.nan),
+            "sf_bishop_2d": 9.99, "sf_janbu_2d": 9.99, "sf_mp_2d": 9.99,
+            "max_depth_m": 0.0, "slices_df": pd.DataFrame(),
+            "top_circles": [], "search_pts": [], "geo_grid": None,
+        }
+
+    candidates.sort(key=lambda r: r["sf_bishop_2d"])
+    best = candidates[0]
+
+    # Bangun grid Litologi 2D di bawah DTM untuk visualisasi geologi penampang
+    d_geo = np.linspace(dist_2d[0], dist_2d[-1], 55)
+    x_geo = np.interp(d_geo, dist_2d, xs_line)
+    y_geo = np.interp(d_geo, dist_2d, ys_line)
+    z_bot = float(rb["z_min"]) - 4.0
+    z_top_max = float(np.max(z_dtm_2d))
+    z_geo = np.linspace(z_bot, z_top_max, 24)
+    gd, gz = np.meshgrid(d_geo, z_geo, indexing="xy")
+    gx_flat = np.repeat(x_geo[None, :], len(z_geo), axis=0).ravel()
+    gy_flat = np.repeat(y_geo[None, :], len(z_geo), axis=0).ravel()
+    _, g_idx = roi["bm_tree"].query(np.column_stack([gx_flat, gy_flat, gz.ravel() * 2.0]), k=1)
+    lith_geo = roi["bm_clip"]["Litologi"].to_numpy(dtype=str)[g_idx].reshape(gd.shape)
+    z_surf_geo = np.interp(d_geo, dist_2d, z_dtm_2d)
+    mask_below = gz <= z_surf_geo[None, :]
+
+    return {
+        "found": True,
+        "dist": dist_2d,
+        "xs": xs_line,
+        "ys": ys_line,
+        "z_dtm": z_dtm_2d,
+        "z_slip": best["z_slip"],
+        "sf_bishop_2d": best["sf_bishop_2d"],
+        "sf_janbu_2d": best["sf_janbu_2d"],
+        "sf_mp_2d": best["sf_mp_2d"],
+        "max_depth_m": best["max_depth_m"],
+        "center_2d": (best["dc"], best["zc"]),
+        "radius_2d": best["radius"],
+        "slices_df": best["slices_df"],
+        "top_circles": candidates[1:6],
+        "search_pts": search_pts,
+        "geo_grid": {"d": d_geo, "z": z_geo, "lith": lith_geo, "mask": mask_below},
     }
 
 
