@@ -1158,19 +1158,17 @@ def run_independent_2d_search(
 # 5. PROTOTIPE FEM 2D RINGAN (SCIPY.SPARSE PLANE STRAIN)
 # ---------------------------------------------------------------------------
 
-def run_2d_fem_slope(roi: dict, sec_2d: dict, kh: float = 0.05) -> dict:
+def run_2d_fem_slope(roi: dict, sec_2d: dict, kh: float = 0.05, nx: int = 52, ny: int = 20) -> dict:
     """
     Prototipe FEM 2D (Plane-Strain Elastic + Mohr-Coulomb Stress Ratio)
-    di atas penampang kritis menggunakan mesh terstruktur segitiga & scipy.sparse.spsolve.
+    di atas penampang kritis menggunakan mesh terstruktur segitiga halus & scipy.sparse.spsolve.
     """
     dist = sec_2d["dist"]
     z_dtm = sec_2d["z_dtm"]
     xs_line = sec_2d["xs"]
     ys_line = sec_2d["ys"]
-    z_base = float(roi["roi_box"]["z_min"]) - 8.0
+    z_base = max(float(roi["roi_box"]["z_min"]) - 12.0, float(np.nanmin(z_dtm)) - 16.0)
 
-    nx = 28
-    ny = 12
     d_grid = np.linspace(dist[0], dist[-1], nx)
     z_top_grid = np.interp(d_grid, dist, z_dtm)
     x_top_grid = np.interp(d_grid, dist, xs_line)
@@ -1320,6 +1318,10 @@ def run_2d_fem_slope(roi: dict, sec_2d: dict, kh: float = 0.05) -> dict:
         "max_disp_mm": round(float(np.max(u_tot_mm)), 2),
         "stress_ratio": stress_ratio,
         "tri_centers": tri_centers,
+        "tri_lith": bm["Litologi"].to_numpy(dtype=str)[e_idx],
+        "tri_rmr": bm["RMR"].values[e_idx],
+        "tri_c": coh,
+        "tri_phi": np.degrees(phi_rad),
         "d_grid": d_grid,
         "z_top_grid": z_top_grid,
     }
@@ -1848,6 +1850,36 @@ def _svg_fem_card(
         y_wt = _sy(float(cond.get("gw_elev_m", 120.0)))
         wt_svg = f'<line x1="{pad_l}" y1="{y_wt:.1f}" x2="{width-pad_r}" y2="{y_wt:.1f}" stroke="#2563eb" stroke-width="2.2"/>'
 
+    # Ringkasan Litologi & RMR89 di dalam lereng
+    lith_lines_svg = ""
+    lith_labels_plot = ""
+    if "tri_lith" in fem_res and "tri_rmr" in fem_res:
+        tl = fem_res["tri_lith"]
+        tr = fem_res["tri_rmr"]
+        tc_pts = fem_res["tri_centers"]
+        in_w = (tc_pts[:, 0] >= d0) & (tc_pts[:, 0] <= d1) & (tc_pts[:, 1] >= z0) & (tc_pts[:, 1] <= z1)
+        if np.any(in_w):
+            uniq_l = []
+            for lname in tl[in_w]:
+                if lname not in uniq_l:
+                    uniq_l.append(lname)
+            y_leg_l = 236
+            for lname in uniq_l[:3]:
+                ml = in_w & (tl == lname)
+                rmr_m = float(np.mean(tr[ml]))
+                c_m = float(np.mean(fem_res["tri_c"][ml])) if "tri_c" in fem_res else 0.0
+                lith_lines_svg += f'<text x="16" y="{y_leg_l}" font-size="8.2" fill="#0f172a">&bull; {str(lname)[:13]} (RMR {rmr_m:.0f})</text>'
+                y_leg_l += 12
+                # Label posisi tengah massa batuan tersebut pada penampang
+                xm_l = float(np.median(tc_pts[ml, 0]))
+                zm_l = float(np.median(tc_pts[ml, 1]))
+                px_l, py_l = _sx(xm_l), _sy(zm_l)
+                lith_labels_plot += (
+                    f'<text x="{px_l:.1f}" y="{py_l:.1f}" text-anchor="middle" font-size="8.5" '
+                    f'font-weight="bold" fill="#ffffff" stroke="#0f172a" stroke-width="0.4" paint-order="stroke">'
+                    f'{str(lname)[:14]} | RMR {rmr_m:.0f} | c={c_m:.0f}</text>'
+                )
+
     dtm_line = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(d_grid, z_top))
 
     # Kotak legenda kiri bergaya publikasi
@@ -1862,13 +1894,15 @@ def _svg_fem_card(
         f'<stop offset="0%" stop-color="rgb(37,99,235)"/><stop offset="35%" stop-color="rgb(37,214,115)"/>'
         f'<stop offset="70%" stop-color="rgb(247,194,20)"/><stop offset="100%" stop-color="rgb(227,39,38)"/>'
         f'</linearGradient></defs>'
-        f'<rect x="18" y="74" width="14" height="90" fill="url(#{grad_id})" stroke="#475569" stroke-width="0.6"/>'
+        f'<rect x="18" y="74" width="14" height="82" fill="url(#{grad_id})" stroke="#475569" stroke-width="0.6"/>'
         f'<text x="38" y="83" font-size="8.5" fill="#1e293b">1.50 (Zona Kritis)</text>'
-        f'<text x="38" y="122" font-size="8.5" fill="#1e293b">0.75 (Transisi)</text>'
-        f'<text x="38" y="164" font-size="8.5" fill="#1e293b">0.00 (Stabil)</text>'
-        f'<line x1="16" y1="184" x2="40" y2="184" stroke="#2563eb" stroke-width="2.2"/><text x="46" y="187" font-size="9" fill="#1e293b">Water Table</text>'
-        f'<text x="16" y="206" font-size="9" fill="#334155">Displacement Vectors</text>'
-        f'<text x="16" y="220" font-size="9" font-weight="bold" fill="#0f172a">max = {fem_res["max_disp_mm"]:.2f} mm</text>'
+        f'<text x="38" y="118" font-size="8.5" fill="#1e293b">0.75 (Transisi)</text>'
+        f'<text x="38" y="154" font-size="8.5" fill="#1e293b">0.00 (Stabil)</text>'
+        f'<line x1="16" y1="172" x2="40" y2="172" stroke="#2563eb" stroke-width="2.2"/><text x="46" y="175" font-size="9" fill="#1e293b">Water Table</text>'
+        f'<text x="16" y="193" font-size="9" fill="#334155">Displacement Vectors</text>'
+        f'<text x="16" y="206" font-size="9" font-weight="bold" fill="#0f172a">max = {fem_res["max_disp_mm"]:.2f} mm</text>'
+        f'<text x="16" y="223" font-size="8.5" font-weight="bold" fill="#334155">Litologi &amp; RMR89:</text>'
+        + lith_lines_svg
     )
 
     clip_def = f'<clipPath id="cp_{grad_id}"><rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}"/></clipPath>'
@@ -1878,6 +1912,7 @@ def _svg_fem_card(
         + wt_svg
         + "".join(vec_svgs)
         + f'<polyline points="{dtm_line}" fill="none" stroke="#0f172a" stroke-width="2.2"/>'
+        + lith_labels_plot
         + "</g>"
     )
 
@@ -1934,6 +1969,146 @@ def build_fem_12_grid_html(
             svg_c = _svg_fem_card(
                 fem_cache[sc_name], sec_s, cond=s_cond, title=title,
                 sf_val=sec_s["sf_bishop_2d"], width=520, height=255, grad_id=f"fg{m_no}",
+            )
+            cards.append(
+                f'<div style="border:1px solid #cbd5e1;border-radius:6px;padding:4px;background:#fff;">'
+                f'{svg_c}</div>'
+            )
+            m_no += 1
+
+    return (
+        '<div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:8px;">'
+        + "".join(cards)
+        + "</div>"
+    )
+
+
+def build_benched_pit_slope(
+    roi: dict,
+    n_benches: int = 4,
+    bench_height: float = 10.0,
+    bench_angle: float = 60.0,
+    berm_width: float = 4.2,
+    center_x: float = None,
+    center_y: float = None,
+    azimuth_deg: float = 180.0,
+    ru: float = 0.15,
+    kh: float = 0.05,
+    cond: dict = None,
+):
+    """
+    Membangun profil lereng pit berjenjang standar (Single Bench Angle ~60°, Overall ~45°)
+    dengan material Litologi, RMR89, c, phi, density diambil langsung dari Block Model ROI.
+    """
+    rb = roi["roi_box"]
+    cx = float(center_x if center_x is not None else 0.5 * (rb["x_min"] + rb["x_max"]))
+    cy = float(center_y if center_y is not None else 0.5 * (rb["y_min"] + rb["y_max"]))
+    z_floor = float(rb["z_min"]) + 6.0
+
+    # Bangun profil lereng berjenjang: Toe (kiri) -> n_benches -> Crest (kanan)
+    face_run = bench_height / max(0.2, math.tan(math.radians(bench_angle)))
+    pts_prof = [(0.0, z_floor), (24.0, z_floor)]
+    cur_d = 24.0
+    cur_z = z_floor
+    for bi in range(n_benches):
+        cur_d += face_run
+        cur_z += bench_height
+        pts_prof.append((cur_d, cur_z))
+        if bi < n_benches - 1:
+            cur_d += berm_width
+            pts_prof.append((cur_d, cur_z))
+    crest_d = cur_d
+    total_h = cur_z - z_floor
+    total_run = crest_d - 24.0
+    overall_angle = math.degrees(math.atan2(total_h, max(1.0, total_run)))
+    pts_prof.append((cur_d + 36.0, cur_z))
+
+    p_d = np.array([p[0] for p in pts_prof], dtype=float)
+    p_z = np.array([p[1] for p in pts_prof], dtype=float)
+    dist_2d = np.linspace(0.0, p_d[-1], 110)
+    z_dtm_2d = np.interp(dist_2d, p_d, p_z)
+
+    th = math.radians(float(azimuth_deg))
+    ux, uy = math.sin(th), math.cos(th)
+    s_rel = dist_2d - 0.5 * dist_2d[-1]
+    xs_line = np.clip(cx + s_rel * ux, rb["x_min"], rb["x_max"])
+    ys_line = np.clip(cy + s_rel * uy, rb["y_min"], rb["y_max"])
+
+    # Cari lingkaran gelincir kritis (Overall & Inter-Ramp pada lereng berjenjang ini)
+    r_cands = [total_h * 0.9, total_h * 1.25, total_h * 1.65, total_h * 2.1]
+    dc_cands = np.linspace(14.0, crest_d + 10.0, 12)
+    best = None
+    for dc in dc_cands:
+        z_loc = float(np.interp(dc, dist_2d, z_dtm_2d))
+        for rv in r_cands:
+            for zoff in (0.45, 0.70, 0.95):
+                res = _eval_2d_circle_lem(
+                    dist_2d, xs_line, ys_line, z_dtm_2d, roi,
+                    dc, z_loc + zoff * rv, rv, ru=ru, kh=kh, min_depth=2.5, cond=cond
+                )
+                if res is not None and (best is None or res["sf_bishop_2d"] < best["sf_bishop_2d"]):
+                    best = res
+
+    if best is None:
+        sec_b = {
+            "dist": dist_2d, "xs": xs_line, "ys": ys_line, "z_dtm": z_dtm_2d,
+            "z_slip": np.full_like(z_dtm_2d, np.nan),
+            "sf_bishop_2d": 9.99, "sf_janbu_2d": 9.99, "sf_mp_2d": 9.99,
+            "slices_df": pd.DataFrame(),
+        }
+    else:
+        sec_b = {
+            "dist": dist_2d, "xs": xs_line, "ys": ys_line, "z_dtm": z_dtm_2d,
+            "z_slip": best["z_slip"],
+            "sf_bishop_2d": best["sf_bishop_2d"],
+            "sf_janbu_2d": best["sf_janbu_2d"],
+            "sf_mp_2d": best["sf_mp_2d"],
+            "slices_df": best["slices_df"],
+        }
+
+    # Mesh FEM halus (56 x 22) tepat di atas profil lereng berjenjang
+    fem_b = run_2d_fem_slope(roi, sec_b, kh=kh, nx=56, ny=22)
+    return sec_b, fem_b, round(overall_angle, 1)
+
+
+def build_benched_12_grid_html(
+    roi: dict,
+    n_benches: int,
+    bench_height: float,
+    berm_width: float,
+    center_x: float,
+    center_y: float,
+    azimuth_deg: float,
+    ru: float,
+    kh: float,
+    cond: dict = None,
+) -> str:
+    """
+    Grid 3x4 = 12 Model FEM 2D SSR (3 Sudut Single Bench: 55°, 60°, 65° x 4 Kondisi Desain)
+    pada profil pit berjenjang rapi lengkap dengan data Litologi & RMR89.
+    """
+    cond = cond or {}
+    angles = [55.0, 60.0, 65.0]
+    scenarios = [
+        ("Kering", 0.0, 0.0, {"gw_mode": "ru", "surcharge_kpa": 0.0, "support_enabled": False}),
+        ("Desain Aktif", ru, kh, cond),
+        ("Seismik 0.15g", ru, 0.15, {**cond, "support_enabled": False}),
+        ("+Support 200kN", ru, kh, {**cond, "support_enabled": True, "bolt_cap_kn": 200.0, "bolt_spacing_m": 2.0, "bolt_length_m": 12.0}),
+    ]
+    cards = []
+    m_no = 1
+    for ang in angles:
+        for sc_name, s_ru, s_kh, s_cond in scenarios:
+            sec_s, fem_s, ov_ang = build_benched_pit_slope(
+                roi, n_benches=n_benches, bench_height=bench_height,
+                bench_angle=ang, berm_width=berm_width,
+                center_x=center_x, center_y=center_y, azimuth_deg=azimuth_deg,
+                ru=s_ru, kh=s_kh, cond=s_cond,
+            )
+            title = f"Model {m_no}: {ang:.0f}°/Ov {ov_ang:.0f}°|{sc_name}"
+            svg_c = _svg_fem_card(
+                fem_s, sec_s, cond=s_cond, title=title,
+                sf_val=sec_s["sf_bishop_2d"], width=520, height=265, grad_id=f"bg{m_no}",
             )
             cards.append(
                 f'<div style="border:1px solid #cbd5e1;border-radius:6px;padding:4px;background:#fff;">'
