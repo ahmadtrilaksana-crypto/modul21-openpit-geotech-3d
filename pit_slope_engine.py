@@ -1775,8 +1775,32 @@ def _svg_fem_card(
     pad_l, pad_r, pad_t, pad_b = leg_w + 22, 16, 26, 28
     pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
 
-    d0, d1 = float(pts[:, 0].min()), float(pts[:, 0].max())
-    z0, z1 = float(pts[:, 1].min()), float(pts[:, 1].max())
+    d_full_min, d_full_max = float(pts[:, 0].min()), float(pts[:, 0].max())
+    dist_s = sec_2d["dist"]
+    zd_s = sec_2d["z_dtm"]
+    zs_s = sec_2d["z_slip"]
+    act_s = (~np.isnan(zs_s)) & (zs_s < zd_s)
+
+    if np.any(act_s):
+        df0, df1 = float(dist_s[act_s].min()), float(dist_s[act_s].max())
+        pad_d = max(22.0, 0.35 * (df1 - df0))
+        d0 = max(d_full_min, df0 - pad_d)
+        d1 = min(d_full_max, df1 + pad_d)
+        in_win = (dist_s >= d0) & (dist_s <= d1)
+        z_low = float(np.nanmin(zs_s[act_s])) - 10.0
+        z_high = float(np.nanmax(zd_s[in_win])) + 6.0 if np.any(in_win) else float(pts[:, 1].max())
+        z0 = max(float(pts[:, 1].min()), z_low)
+        z1 = z_high
+    else:
+        # Fokus ke lereng paling curam (steepest slope) jika belum ada lingkaran aktif
+        grad_z = np.abs(np.gradient(zd_s, dist_s))
+        i_steep = int(np.argmax(grad_z))
+        d_mid = float(dist_s[i_steep])
+        d0 = max(d_full_min, d_mid - 65.0)
+        d1 = min(d_full_max, d_mid + 65.0)
+        in_win = (dist_s >= d0) & (dist_s <= d1)
+        z0 = max(float(pts[:, 1].min()), float(np.nanmin(zd_s[in_win])) - 14.0) if np.any(in_win) else float(pts[:, 1].min())
+        z1 = float(np.nanmax(zd_s[in_win])) + 6.0 if np.any(in_win) else float(pts[:, 1].max())
 
     def _sx(x):
         return pad_l + (x - d0) / max(1.0, d1 - d0) * pw
@@ -1784,22 +1808,29 @@ def _svg_fem_card(
     def _sy(z):
         return pad_t + (1.0 - (z - z0) / max(1.0, z1 - z0)) * ph
 
+    tc = fem_res["tri_centers"]
     tri_svgs = []
     for el_i, (n0, n1, n2) in enumerate(tris):
+        if tc[el_i, 0] < d0 - 25.0 or tc[el_i, 0] > d1 + 25.0:
+            continue
         p0, p1, p2 = pts[n0], pts[n1], pts[n2]
         col = _stress_color_hex(float(sr[el_i]))
         p_str = f"{_sx(p0[0]):.1f},{_sy(p0[1]):.1f} {_sx(p1[0]):.1f},{_sy(p1[1]):.1f} {_sx(p2[0]):.1f},{_sy(p2[1]):.1f}"
         tri_svgs.append(f'<polygon points="{p_str}" fill="{col}" stroke="{col}" stroke-width="0.4"/>')
 
-    # Panah vektor deformasi (subsampled grid)
+    # Panah vektor deformasi di dalam jendela crop
     max_u = max(1e-3, float(np.max(np.sqrt(ux ** 2 + uy ** 2))))
     vec_svgs = []
-    step_v = max(1, len(pts) // 90)
-    for i in range(0, len(pts), step_v):
-        mag = math.hypot(ux[i], uy[i])
-        if mag < 0.08 * max_u:
+    for i in range(len(pts)):
+        px_w, pz_w = float(pts[i, 0]), float(pts[i, 1])
+        if px_w < d0 or px_w > d1 or pz_w < z0 or pz_w > z1:
             continue
-        x1, y1 = _sx(pts[i, 0]), _sy(pts[i, 1])
+        if i % 2 != 0:
+            continue
+        mag = math.hypot(ux[i], uy[i])
+        if mag < 0.06 * max_u:
+            continue
+        x1, y1 = _sx(px_w), _sy(pz_w)
         scale_px = 14.0 / max_u
         x2 = x1 + ux[i] * scale_px
         y2 = y1 - uy[i] * scale_px
@@ -1840,16 +1871,24 @@ def _svg_fem_card(
         f'<text x="16" y="220" font-size="9" font-weight="bold" fill="#0f172a">max = {fem_res["max_disp_mm"]:.2f} mm</text>'
     )
 
-    return (
-        f'<svg viewBox="0 0 {width} {height}" style="width:100%;max-width:100%;height:auto;max-height:440px;display:block;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
-        + leg
+    clip_def = f'<clipPath id="cp_{grad_id}"><rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}"/></clipPath>'
+    plot_group = (
+        f'<g clip-path="url(#cp_{grad_id})">'
         + "".join(tri_svgs)
         + wt_svg
         + "".join(vec_svgs)
-        + f'<polyline points="{dtm_line}" fill="none" stroke="#0f172a" stroke-width="2"/>'
-        + f'<rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}" fill="none" stroke="#94a3b8" stroke-width="0.8"/>'
-        + f'<text x="{pad_l}" y="{height-8}" font-size="9" fill="#334155">0 m</text>'
-        + f'<text x="{width-pad_r-26}" y="{height-8}" font-size="9" fill="#334155">{d1-d0:.0f} m</text>'
+        + f'<polyline points="{dtm_line}" fill="none" stroke="#0f172a" stroke-width="2.2"/>'
+        + "</g>"
+    )
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" style="width:100%;max-width:100%;height:auto;max-height:440px;display:block;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
+        + f'<defs>{clip_def}</defs>'
+        + leg
+        + plot_group
+        + f'<rect x="{pad_l}" y="{pad_t}" width="{pw}" height="{ph}" fill="none" stroke="#94a3b8" stroke-width="0.9"/>'
+        + f'<text x="{pad_l}" y="{height-8}" font-size="9" fill="#334155">{d0:.0f} m</text>'
+        + f'<text x="{width-pad_r-34}" y="{height-8}" font-size="9" fill="#334155">{d1:.0f} m</text>'
         + "</svg>"
     )
 
