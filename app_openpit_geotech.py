@@ -765,7 +765,7 @@ with tab3:
         sf_val=sec_2d["sf_bishop_2d"],
     )
     st.markdown("**Kartu Kontur Pita Geser FEM 2D + Vektor Deformasi (Gaya Publikasi):**")
-    st.components.v1.html(f'<div style="background:#fff;padding:6px;border-radius:8px;">{fem_card_svg}</div>', height=350)
+    st.components.v1.html(f'<div style="background:#fff;padding:6px;border-radius:8px;">{fem_card_svg}</div>', height=475)
     with st.expander("🔍 Inspeksi Interaktif Titik & Elemen FEM 2D", expanded=False):
         st.plotly_chart(fig_fem, use_container_width=True)
 
@@ -809,6 +809,14 @@ with tab4:
     fig3d_rep.update_layout(height=400, margin=dict(l=0, r=0, t=6, b=0))
     fig3d_rep_html = fig3d_rep.to_html(full_html=False, include_plotlyjs="cdn", config={"displayModeBar": False})
 
+    fig2d_rep = go.Figure(fig2d)
+    fig2d_rep.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
+    fig2d_rep_html = fig2d_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": False})
+
+    fig_plan_rep = go.Figure(fig_plan)
+    fig_plan_rep.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
+    fig_plan_rep_html = fig_plan_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": False})
+
     report_html_str = build_geotech_report_html(
         lem_3d, active_2d, fem_2d, ru_val, kh_val,
         cond=cond_dict,
@@ -817,6 +825,8 @@ with tab4:
         roi=roi_m,
         sens_df=sens_df,
         fig3d_html=fig3d_rep_html,
+        fig_2d_html=fig2d_rep_html,
+        fig_plan_html=fig_plan_rep_html,
     )
     report_html = report_html_str.encode("utf-8")
 
