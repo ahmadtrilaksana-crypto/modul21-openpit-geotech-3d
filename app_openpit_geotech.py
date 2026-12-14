@@ -1,0 +1,508 @@
+"""
+app_openpit_geotech.py — Modul 21: Analisa Geoteknik Open Pit 2D & 3D
+Trilaksana Mining Platform (Tahap 2 — Open Pit 3D Column LEM, Auto 2D LEM, Polar 0-360, & FEM 2D)
+
+Author: Dr. Ir. Ahmad Raymond Trilaksana (ahmad.raymond@trilaksanamining.my.id)
+"""
+
+import math
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from core.auth_portal import check_authentication, render_auth_sidebar_badge
+from pit_geotech_sample import generate_demo_openpit_data
+from pit_slope_engine import (
+    standardize_block_model,
+    parse_dtm_file,
+    parse_roi_solid_file,
+    prepare_roi_model,
+    run_3d_lem_analysis,
+    run_auto_2d_lem,
+    run_2d_fem_slope,
+    export_slip_obj,
+    export_slip_dxf,
+    build_geotech_report_html,
+)
+
+st.set_page_config(
+    page_title="Modul 21: Open Pit Geotech 2D & 3D | Trilaksana",
+    page_icon="⛰️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+if not check_authentication("Modul 21: Trilaksana Open Pit Geotech 2D & 3D"):
+    st.stop()
+
+st.markdown(
+    """
+    <style>
+    .hero-21 {
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #0c4a6e 100%);
+        border: 1px solid #334155;
+        border-radius: 12px;
+        padding: 16px 22px;
+        margin-bottom: 14px;
+        color: #f8fafc;
+    }
+    .hero-21 h2 { margin: 0 0 4px 0; font-size: 1.45rem; color: #38bdf8; }
+    .hero-21 p { margin: 0; font-size: 0.9rem; color: #cbd5e1; }
+    </style>
+    <div class="hero-21">
+      <h2>⛰️ Modul 21 — Analisa Geoteknik Lereng Open Pit 2D &amp; 3D</h2>
+      <p>3D Solid ROI Clipping • 3D Limit Equilibrium Multi-Arah (0°–360°) • Auto Cross-Section 2D (Bishop/Janbu/Morgenstern-Price) • Prototipe FEM 2D</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+render_auth_sidebar_badge()
+
+# ---------------------------------------------------------------------------
+# SIDEBAR: DATA INPUT, 3D SOLID ROI, & PARAMETER ANALISA
+# ---------------------------------------------------------------------------
+st.sidebar.header("📂 1. Input Data Geoteknik")
+data_src = st.sidebar.radio(
+    "Sumber Data:",
+    ["Demo Pit Multi-Bench & Block Model (Siap Pakai)", "Upload Block Model + DTM Sendiri"],
+)
+
+roi_solid_parsed = None
+if data_src.startswith("Demo"):
+    demo = generate_demo_openpit_data(seed=42)
+    dtm_df = demo["dtm_df"]
+    bm_df = demo["block_model_df"]
+    init_roi = demo["default_roi"]
+else:
+    up_bm = st.sidebar.file_uploader("Upload Block Model 3D (.csv dari Tahap 1)", type=["csv", "xlsx"])
+    up_dtm = st.sidebar.file_uploader("Upload DTM Topografi Pit (.csv/.obj/.stl/.dxf)", type=["csv", "xlsx", "obj", "stl", "dxf"])
+    up_roi = st.sidebar.file_uploader("Opsional: Upload 3D Solid ROI (.obj/.stl/.dxf)", type=["obj", "stl", "dxf"])
+
+    if not (up_bm and up_dtm):
+        st.info(
+            "📂 **Mode Upload Aktif.** Silakan unggah **Block Model Geoteknik 3D (`.csv` hasil ekspor Modul 20)** dan **DTM Topografi Pit (`.csv/.obj/.stl/.dxf`)** di panel sebelah kiri, atau pilih mode **Demo** untuk mencoba langsung."
+        )
+        st.stop()
+
+    try:
+        if up_bm.name.lower().endswith((".xlsx", ".xls")):
+            bm_raw = pd.read_excel(up_bm)
+        else:
+            bm_raw = pd.read_csv(up_bm, sep=None, engine="python")
+        bm_df = standardize_block_model(bm_raw)
+        dtm_df = parse_dtm_file(up_dtm.getvalue(), up_dtm.name)
+    except Exception as exc:
+        st.error(f"Gagal membaca file input: {exc}")
+        st.stop()
+
+    if up_roi is not None:
+        try:
+            roi_solid_parsed = parse_roi_solid_file(up_roi.getvalue(), up_roi.name)
+            init_roi = {
+                "x_min": roi_solid_parsed["x_min"], "x_max": roi_solid_parsed["x_max"],
+                "y_min": roi_solid_parsed["y_min"], "y_max": roi_solid_parsed["y_max"],
+                "z_min": roi_solid_parsed["z_min"], "z_max": roi_solid_parsed["z_max"],
+            }
+            st.sidebar.success(f"Solid ROI aktif: {up_roi.name}")
+        except Exception as exc:
+            st.sidebar.warning(f"Solid ROI gagal dibaca ({exc}), memakai kotak ROI manual.")
+            init_roi = None
+    else:
+        init_roi = None
+
+    if init_roi is None:
+        x_lo, x_hi = float(dtm_df["X"].min()), float(dtm_df["X"].max())
+        y_lo, y_hi = float(dtm_df["Y"].min()), float(dtm_df["Y"].max())
+        z_lo, z_hi = float(bm_df["ZC"].min()), float(dtm_df["Z"].max())
+        init_roi = {
+            "x_min": x_lo + 0.15 * (x_hi - x_lo), "x_max": x_hi - 0.15 * (x_hi - x_lo),
+            "y_min": y_lo + 0.15 * (y_hi - y_lo), "y_max": y_hi - 0.15 * (y_hi - y_lo),
+            "z_min": z_lo, "z_max": z_hi + 5.0,
+        }
+
+st.sidebar.header("📦 2. 3D Solid ROI / Clipping Box")
+x_all_min, x_all_max = float(dtm_df["X"].min()), float(dtm_df["X"].max())
+y_all_min, y_all_max = float(dtm_df["Y"].min()), float(dtm_df["Y"].max())
+z_all_min = float(min(bm_df["ZC"].min(), dtm_df["Z"].min()) - 10.0)
+z_all_max = float(dtm_df["Z"].max() + 10.0)
+
+rx = st.sidebar.slider(
+    "Rentang Easting X (m):",
+    min_value=x_all_min, max_value=x_all_max,
+    value=(float(np.clip(init_roi["x_min"], x_all_min, x_all_max)), float(np.clip(init_roi["x_max"], x_all_min, x_all_max))),
+)
+ry = st.sidebar.slider(
+    "Rentang Northing Y (m):",
+    min_value=y_all_min, max_value=y_all_max,
+    value=(float(np.clip(init_roi["y_min"], y_all_min, y_all_max)), float(np.clip(init_roi["y_max"], y_all_min, y_all_max))),
+)
+rz = st.sidebar.slider(
+    "Rentang Elevasi Z (m):",
+    min_value=z_all_min, max_value=z_all_max,
+    value=(float(np.clip(init_roi["z_min"], z_all_min, z_all_max)), float(np.clip(init_roi["z_max"], z_all_min, z_all_max))),
+)
+
+roi_box = {
+    "x_min": rx[0], "x_max": max(rx[0] + 20.0, rx[1]),
+    "y_min": ry[0], "y_max": max(ry[0] + 20.0, ry[1]),
+    "z_min": rz[0], "z_max": max(rz[0] + 10.0, rz[1]),
+}
+
+st.sidebar.header("⚙️ 3. Parameter Analisa 3D & 2D")
+ru_val = st.sidebar.slider("Pore Pressure Ratio (ru):", 0.0, 0.50, 0.15, 0.05)
+kh_val = st.sidebar.slider("Koefisien Seismik (kh, g):", 0.0, 0.30, 0.05, 0.01)
+az_step = st.sidebar.selectbox("Step Azimuth Pencarian 3D (°):", [10, 15, 20, 30], index=1)
+grid_n = st.sidebar.selectbox("Resolusi Grid ROI (N×N):", [28, 36, 44], index=1)
+
+
+# ---------------------------------------------------------------------------
+# CACHED COMPUTATION
+# ---------------------------------------------------------------------------
+@st.cache_data(show_spinner="Memotong DTM & Block Model serta menjalankan 3D LEM Multi-Arah...")
+def _run_full_pipeline(_dtm_df, _bm_df, _roi_box, _roi_solid, _grid_n, _az_step, _ru, _kh):
+    roi_m = prepare_roi_model(_dtm_df, _bm_df, _roi_box, roi_solid=_roi_solid, grid_n=_grid_n)
+    lem_3d = run_3d_lem_analysis(roi_m, azimuth_step=_az_step, ru=_ru, kh=_kh)
+    sec_2d = run_auto_2d_lem(roi_m, lem_3d["critical"], ru=_ru, kh=_kh)
+    fem_2d = run_2d_fem_slope(roi_m, sec_2d, kh=_kh)
+    return roi_m, lem_3d, sec_2d, fem_2d
+
+
+try:
+    roi_m, lem_3d, sec_2d, fem_2d = _run_full_pipeline(
+        dtm_df, bm_df, roi_box, roi_solid_parsed, grid_n, az_step, ru_val, kh_val
+    )
+except Exception as exc:
+    st.error(f"Gagal menjalankan analisa geoteknik: {exc}")
+    st.stop()
+
+crit = lem_3d["critical"]
+polar_df = lem_3d["polar_df"]
+
+# ---------------------------------------------------------------------------
+# KPI & ROI BOUNDARY WARNING
+# ---------------------------------------------------------------------------
+if crit["touches_roi"]:
+    st.warning(
+        "⚠️ **Peringatan Batas Solid ROI:** Bidang gelincir kritis 3D menyentuh tepi atau dasar 3D Solid ROI. "
+        "Disarankan memperluas rentang X / Y / Z Solid ROI di sidebar untuk memastikan tidak ada pemotongan bidang longsor."
+    )
+else:
+    st.success("✅ **Validasi ROI:** Seluruh bidang gelincir kritis 3D berada aman di dalam batas 3D Solid ROI.")
+
+k1, k2, k3, k4, k5 = st.columns(5)
+sf_status = "🔴 KRITIS" if crit["sf_bishop"] < 1.2 else ("🟡 WASPADA" if crit["sf_bishop"] < 1.5 else "🟢 AMAN")
+k1.metric("SF Min (3D Bishop)", f"{crit['sf_bishop']:.3f}", sf_status)
+k2.metric("SF 3D Janbu", f"{crit['sf_janbu']:.3f}")
+k3.metric("Azimuth Longsor Kritis", f"{crit['azimuth_deg']:.0f}°")
+k4.metric("Volume Potensi Longsor", f"{crit['volume_m3']:,.0f} m³")
+k5.metric("Tonase Potensi Longsor", f"{crit['tonnage_ton']:,.0f} ton")
+
+tab1, tab2, tab3, tab4 = st.tabs([
+    "🏔️ 1. Visualisasi 3D Lereng & Slip Kritis",
+    "📐 2. Auto Cross-Section 2D & Polar (0°–360°)",
+    "🔬 3. Prototipe FEM 2D (Deformasi & Tegangan)",
+    "📤 4. Ekspor Mesh (.OBJ/.DXF), CSV & Laporan",
+])
+
+# ---------------------------------------------------------------------------
+# TAB 1: 3D VIEWER
+# ---------------------------------------------------------------------------
+with tab1:
+    c_opt1, c_opt2, c_opt3, c_opt4, c_opt5 = st.columns([1.4, 1.0, 1.0, 1.0, 1.0])
+    surf_mode = c_opt1.selectbox(
+        "Pewarnaan Permukaan Lereng:",
+        ["Heatmap Hazard (SF Zona)", "Litologi (Block Model)", "RMR89", "Elevasi Topografi (Z)"],
+    )
+    show_slip = c_opt2.checkbox("Bidang Gelincir Kritis 3D", value=True)
+    show_arrow = c_opt3.checkbox("Panah Vektor Longsor", value=True)
+    show_roi_box = c_opt4.checkbox("Wireframe Solid ROI", value=True)
+    z_scale = c_opt5.slider("Z-Scale 3D:", 1.0, 3.0, 1.4, 0.2)
+
+    fig3d = go.Figure()
+    gx, gy, z_dtm = roi_m["gx"], roi_m["gy"], roi_m["z_dtm"]
+
+    if surf_mode == "Heatmap Hazard (SF Zona)":
+        hz = np.clip(lem_3d["hazard_sf"], 0.5, 2.5)
+        colorscale = [
+            [0.0, "#dc2626"],   # < 1.2 Kritis
+            [0.35, "#ef4444"],
+            [0.36, "#f59e0b"],  # 1.2 - 1.5 Waspada
+            [0.50, "#fbbf24"],
+            [0.51, "#22c55e"],  # >= 1.5 Aman
+            [1.0, "#15803d"],
+        ]
+        fig3d.add_trace(go.Surface(
+            x=gx, y=gy, z=z_dtm, surfacecolor=hz,
+            colorscale=colorscale, cmin=0.5, cmax=2.5,
+            colorbar=dict(title="SF Lokal", x=1.02),
+            name="Lereng (Hazard SF)", opacity=0.92,
+            hovertemplate="X: %{x:.1f}<br>Y: %{y:.1f}<br>Z: %{z:.1f}m<br>SF Min Lokal: %{surfacecolor:.2f}<extra></extra>",
+        ))
+    elif surf_mode == "Litologi (Block Model)":
+        lith_grid = roi_m["surf_lith"]
+        uniq_l = sorted(list(set(lith_grid.ravel())))
+        l_map = {name: i for i, name in enumerate(uniq_l)}
+        l_num = np.vectorize(l_map.get)(lith_grid)
+        fig3d.add_trace(go.Surface(
+            x=gx, y=gy, z=z_dtm, surfacecolor=l_num,
+            colorscale="Portland", showscale=False,
+            name="Lereng (Litologi)", opacity=0.92,
+            text=lith_grid,
+            hovertemplate="X: %{x:.1f}<br>Y: %{y:.1f}<br>Z: %{z:.1f}m<br>Litologi: %{text}<extra></extra>",
+        ))
+    elif surf_mode == "RMR89":
+        fig3d.add_trace(go.Surface(
+            x=gx, y=gy, z=z_dtm, surfacecolor=roi_m["surf_rmr"],
+            colorscale="Viridis", colorbar=dict(title="RMR89", x=1.02),
+            name="Lereng (RMR89)", opacity=0.92,
+        ))
+    else:
+        fig3d.add_trace(go.Surface(
+            x=gx, y=gy, z=z_dtm, colorscale="Earth",
+            colorbar=dict(title="Elev Z (m)", x=1.02),
+            name="Lereng (Elevasi Z)", opacity=0.92,
+        ))
+
+    if show_slip:
+        z_sl_plot = np.where(crit["active"], crit["z_slip"], np.nan)
+        fig3d.add_trace(go.Surface(
+            x=gx, y=gy, z=z_sl_plot,
+            colorscale=[[0, "#ef4444"], [1, "#991b1b"]],
+            showscale=False, opacity=0.65,
+            name=f"Bidang Gelincir Kritis (SF={crit['sf_bishop']:.2f})",
+            contours=dict(
+                x=dict(show=True, color="#fecaca", width=1),
+                y=dict(show=True, color="#fecaca", width=1),
+            ),
+        ))
+
+    if show_arrow:
+        act = crit["active"]
+        x_mid = float(np.mean(gx[act]))
+        y_mid = float(np.mean(gy[act]))
+        z_mid = float(np.mean(z_dtm[act])) + 5.0
+        th = math.radians(crit["azimuth_deg"])
+        arr_len = 45.0
+        ux, uy = math.sin(th), math.cos(th)
+        x_end, y_end, z_end = x_mid + arr_len * ux, y_mid + arr_len * uy, z_mid - 14.0
+
+        fig3d.add_trace(go.Scatter3d(
+            x=[x_mid, x_end], y=[y_mid, y_end], z=[z_mid, z_end],
+            mode="lines", line=dict(color="#fef08a", width=8),
+            name=f"Arah Longsor ({crit['azimuth_deg']:.0f}°)",
+        ))
+        fig3d.add_trace(go.Cone(
+            x=[x_end], y=[y_end], z=[z_end],
+            u=[ux * 18.0], v=[uy * 18.0], w=[-5.0],
+            colorscale=[[0, "#facc15"], [1, "#ef4444"]],
+            showscale=False, sizemode="absolute", sizeref=14,
+            name="Vektor Kritis",
+        ))
+
+    if show_roi_box:
+        rb = roi_m["roi_box"]
+        bx0, bx1, by0, by1, bz0, bz1 = rb["x_min"], rb["x_max"], rb["y_min"], rb["y_max"], rb["z_min"], rb["z_max"]
+        edges_x = [bx0, bx1, bx1, bx0, bx0, None, bx0, bx1, bx1, bx0, bx0, None, bx0, bx0, None, bx1, bx1, None, bx1, bx1, None, bx0, bx0]
+        edges_y = [by0, by0, by1, by1, by0, None, by0, by0, by1, by1, by0, None, by0, by0, None, by0, by0, None, by1, by1, None, by1, by1]
+        edges_z = [bz0, bz0, bz0, bz0, bz0, None, bz1, bz1, bz1, bz1, bz1, None, bz0, bz1, None, bz0, bz1, None, bz0, bz1, None, bz0, bz1]
+        fig3d.add_trace(go.Scatter3d(
+            x=edges_x, y=edges_y, z=edges_z,
+            mode="lines", line=dict(color="#38bdf8", width=3, dash="dash"),
+            name="3D Solid ROI Box",
+        ))
+
+    fig3d.update_layout(
+        height=620,
+        margin=dict(l=0, r=0, t=10, b=0),
+        paper_bgcolor="#0b1120",
+        scene=dict(
+            xaxis_title="East (X)", yaxis_title="North (Y)", zaxis_title="Elevasi (Z)",
+            aspectmode="manual",
+            aspectratio=dict(x=1.0, y=1.0, z=0.45 * z_scale),
+            bgcolor="#0b1120",
+        ),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0, font=dict(color="#e2e8f0")),
+    )
+    st.plotly_chart(fig3d, use_container_width=True)
+
+# ---------------------------------------------------------------------------
+# TAB 2: AUTO CROSS-SECTION 2D & POLAR KOMPAS
+# ---------------------------------------------------------------------------
+with tab2:
+    col_sec, col_pol = st.columns([1.35, 1.0])
+
+    with col_sec:
+        st.subheader(f"Auto Cross-Section 2D (Azimuth Kritis {crit['azimuth_deg']:.0f}°)")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("2D Bishop", f"{sec_2d['sf_bishop_2d']:.3f}")
+        m2.metric("2D Janbu", f"{sec_2d['sf_janbu_2d']:.3f}")
+        m3.metric("2D Morgenstern-Price", f"{sec_2d['sf_mp_2d']:.3f}")
+
+        fig2d = go.Figure()
+        dist = sec_2d["dist"]
+        zd = sec_2d["z_dtm"]
+        zs = sec_2d["z_slip"]
+
+        fig2d.add_trace(go.Scatter(
+            x=dist, y=zd, mode="lines", name="Topografi DTM",
+            line=dict(color="#38bdf8", width=3),
+        ))
+        act2 = ~np.isnan(zs) & (zs < zd)
+        if np.any(act2):
+            fig2d.add_trace(go.Scatter(
+                x=np.concatenate([dist[act2], dist[act2][::-1]]),
+                y=np.concatenate([zd[act2], zs[act2][::-1]]),
+                fill="toself", fillcolor="rgba(239, 68, 68, 0.28)",
+                line=dict(color="rgba(239,68,68,0)"),
+                name="Massa Potensi Longsor",
+            ))
+            fig2d.add_trace(go.Scatter(
+                x=dist[act2], y=zs[act2], mode="lines",
+                name="Bidang Gelincir Kritis 2D",
+                line=dict(color="#ef4444", width=3, dash="dash"),
+            ))
+
+        fig2d.update_layout(
+            height=420,
+            xaxis_title="Jarak Sepanjang Section (m)",
+            yaxis_title="Elevasi (m)",
+            template="plotly_dark",
+            margin=dict(l=10, r=10, t=20, b=10),
+        )
+        st.plotly_chart(fig2d, use_container_width=True)
+
+        if len(sec_2d["slices_df"]) > 0:
+            with st.expander("📋 Detail Irisan (Slices) Cross-Section 2D"):
+                st.dataframe(sec_2d["slices_df"], use_container_width=True, height=220)
+
+    with col_pol:
+        st.subheader("Grafik Polar / Kompas SF (0°–360°)")
+        pol_valid = polar_df.dropna(subset=["SF_Bishop_3D"]).copy()
+        fig_pol = go.Figure()
+        if len(pol_valid) > 0:
+            theta_c = list(pol_valid["Azimuth_deg"]) + [pol_valid["Azimuth_deg"].iloc[0]]
+            r_bishop = list(pol_valid["SF_Bishop_3D"]) + [pol_valid["SF_Bishop_3D"].iloc[0]]
+            r_janbu = list(pol_valid["SF_Janbu_3D"]) + [pol_valid["SF_Janbu_3D"].iloc[0]]
+
+            fig_pol.add_trace(go.Scatterpolar(
+                r=r_bishop, theta=theta_c, mode="lines+markers",
+                name="3D Bishop SF", line=dict(color="#38bdf8", width=2.5),
+            ))
+            fig_pol.add_trace(go.Scatterpolar(
+                r=r_janbu, theta=theta_c, mode="lines+markers",
+                name="3D Janbu SF", line=dict(color="#f59e0b", width=2, dash="dot"),
+            ))
+            # Batas aman SF = 1.2 & 1.5
+            th_ring = list(range(0, 365, 5))
+            fig_pol.add_trace(go.Scatterpolar(
+                r=[1.2] * len(th_ring), theta=th_ring, mode="lines",
+                name="Batas Kritis (1.2)", line=dict(color="#ef4444", width=1.5, dash="dash"),
+            ))
+            fig_pol.add_trace(go.Scatterpolar(
+                r=[1.5] * len(th_ring), theta=th_ring, mode="lines",
+                name="Batas Aman (1.5)", line=dict(color="#22c55e", width=1.5, dash="dash"),
+            ))
+            fig_pol.add_trace(go.Scatterpolar(
+                r=[crit["sf_bishop"]], theta=[crit["azimuth_deg"]],
+                mode="markers", marker=dict(color="#ef4444", size=13, symbol="star"),
+                name=f"Kritis ({crit['azimuth_deg']:.0f}°)",
+            ))
+
+        fig_pol.update_layout(
+            height=450,
+            template="plotly_dark",
+            polar=dict(
+                angularaxis=dict(direction="clockwise", rotation=90),
+                radialaxis=dict(range=[0, max(2.5, float(pol_valid["SF_Bishop_3D"].max()) + 0.3) if len(pol_valid) else 2.5]),
+            ),
+            margin=dict(l=20, r=20, t=30, b=20),
+            legend=dict(orientation="h", yanchor="top", y=-0.08),
+        )
+        st.plotly_chart(fig_pol, use_container_width=True)
+
+# ---------------------------------------------------------------------------
+# TAB 3: PROTOTIPE FEM 2D
+# ---------------------------------------------------------------------------
+with tab3:
+    st.subheader("Prototipe FEM 2D Plane-Strain (Mesh Segitiga + scipy.sparse)")
+    f1, f2, f3 = st.columns([1.2, 1.0, 1.0])
+    fem_mode = f1.radio("Parameter Kontur FEM 2D:", ["Deformasi Total (mm)", "Mohr-Coulomb Stress Ratio"], horizontal=True)
+    f2.metric("Deformasi Maksimum", f"{fem_2d['max_disp_mm']:.2f} mm")
+    f3.metric("Max Stress Ratio (τ/τ_allow)", f"{float(fem_2d['stress_ratio'].max()):.2f}")
+
+    pts_f = fem_2d["pts"]
+    tc = fem_2d["tri_centers"]
+    fig_fem = go.Figure()
+
+    if fem_mode.startswith("Deformasi"):
+        fig_fem.add_trace(go.Scatter(
+            x=pts_f[:, 0], y=pts_f[:, 1], mode="markers",
+            marker=dict(
+                size=9, color=fem_2d["u_tot_mm"], colorscale="Turbo",
+                colorbar=dict(title="Disp (mm)"), showscale=True,
+            ),
+            name="Deformasi Nodal (mm)",
+            hovertemplate="Dist: %{x:.1f}m<br>Elev: %{y:.1f}m<br>Disp: %{marker.color:.2f} mm<extra></extra>",
+        ))
+    else:
+        fig_fem.add_trace(go.Scatter(
+            x=tc[:, 0], y=tc[:, 1], mode="markers",
+            marker=dict(
+                size=10, symbol="square", color=fem_2d["stress_ratio"],
+                colorscale="YlOrRd", cmin=0.0, cmax=1.5,
+                colorbar=dict(title="Stress Ratio"), showscale=True,
+            ),
+            name="Mohr-Coulomb Stress Ratio",
+            hovertemplate="Dist: %{x:.1f}m<br>Elev: %{y:.1f}m<br>Ratio: %{marker.color:.2f}<extra></extra>",
+        ))
+
+    fig_fem.add_trace(go.Scatter(
+        x=fem_2d["d_grid"], y=fem_2d["z_top_grid"], mode="lines",
+        line=dict(color="#38bdf8", width=3), name="Profil Lereng DTM",
+    ))
+    fig_fem.update_layout(
+        height=470, template="plotly_dark",
+        xaxis_title="Jarak Cross-Section (m)", yaxis_title="Elevasi (m)",
+        margin=dict(l=10, r=10, t=20, b=10),
+    )
+    st.plotly_chart(fig_fem, use_container_width=True)
+
+# ---------------------------------------------------------------------------
+# TAB 4: EKSPOR MESH, CSV & LAPORAN
+# ---------------------------------------------------------------------------
+with tab4:
+    st.subheader("Ekspor Hasil Analisa Geoteknik Open Pit 2D & 3D")
+    obj_bytes = export_slip_obj(roi_m, crit)
+    dxf_bytes = export_slip_dxf(roi_m, crit)
+    polar_csv = polar_df.to_csv(index=False).encode("utf-8")
+    slices_csv = sec_2d["slices_df"].to_csv(index=False).encode("utf-8")
+    report_html = build_geotech_report_html(lem_3d, sec_2d, fem_2d, ru_val, kh_val).encode("utf-8")
+
+    e1, e2, e3 = st.columns(3)
+    e1.download_button(
+        "🧊 Download 3D Slip Mesh (.OBJ)", data=obj_bytes,
+        file_name="Critical_Slip_3D_Modul21.obj", mime="text/plain", use_container_width=True,
+    )
+    e2.download_button(
+        "📐 Download 3D Slip Mesh (.DXF)", data=dxf_bytes,
+        file_name="Critical_Slip_3D_Modul21.dxf", mime="application/dxf", use_container_width=True,
+    )
+    e3.download_button(
+        "📄 Download Laporan Lengkap (.HTML / Print PDF)", data=report_html,
+        file_name="Laporan_Geotech_OpenPit_Modul21.html", mime="text/html", use_container_width=True,
+    )
+
+    e4, e5 = st.columns(2)
+    e4.download_button(
+        "🧭 Download Tabel Polar SF 0°–360° (.CSV)", data=polar_csv,
+        file_name="Polar_SF_0_360_Modul21.csv", mime="text/csv", use_container_width=True,
+    )
+    e5.download_button(
+        "📊 Download Tabel Irisan 2D (.CSV)", data=slices_csv,
+        file_name="CrossSection_2D_Slices_Modul21.csv", mime="text/csv", use_container_width=True,
+    )
+
+    st.markdown("### Ringkasan Tabel Multi-Arah (0°–360°)")
+    st.dataframe(polar_df, use_container_width=True, height=300)
