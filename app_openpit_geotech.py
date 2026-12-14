@@ -27,6 +27,8 @@ from pit_slope_engine import (
     build_multi_scale_summary,
     build_sensitivity_matrix,
     build_fem_12_grid_html,
+    build_benched_pit_slope,
+    build_benched_12_grid_html,
     _svg_fem_card,
     run_2d_fem_slope,
     export_slip_obj,
@@ -719,21 +721,53 @@ with tab2:
 # TAB 3: PROTOTIPE FEM 2D
 # ---------------------------------------------------------------------------
 with tab3:
-    st.subheader("Prototipe FEM 2D Plane-Strain (Mesh Segitiga + scipy.sparse)")
-    f1, f2, f3 = st.columns([1.2, 1.0, 1.0])
-    fem_mode = f1.radio("Parameter Kontur FEM 2D:", ["Deformasi Total (mm)", "Mohr-Coulomb Stress Ratio"], horizontal=True)
-    f2.metric("Deformasi Maksimum", f"{fem_2d['max_disp_mm']:.2f} mm")
-    f3.metric("Max Stress Ratio (τ/τ_allow)", f"{float(fem_2d['stress_ratio'].max()):.2f}")
+    st.subheader("Desain Lereng Pit Berjenjang & FEM 2D (Mesh Halus + Litologi & RMR89)")
+    fem_prof_mode = st.radio(
+        "Pilih Profil Penampang FEM 2D:",
+        ["Desain Pit Berjenjang (Single Bench ~60° / Overall ~45°)", "Potongan Peta Section A–A'"],
+        horizontal=True,
+    )
 
-    pts_f = fem_2d["pts"]
-    tc = fem_2d["tri_centers"]
+    rb3 = roi_m["roi_box"]
+    cx3 = float(locals().get("off_x", 0.5 * (rb3["x_min"] + rb3["x_max"])))
+    cy3 = float(locals().get("off_y", 0.5 * (rb3["y_min"] + rb3["y_max"])))
+    az3 = float(locals().get("az_2d", crit["azimuth_deg"]))
+
+    if fem_prof_mode.startswith("Desain Pit"):
+        b1, b2, b3, b4 = st.columns(4)
+        n_benches = b1.slider("Jumlah Jenjang:", 2, 6, 4, 1)
+        b_height = b2.slider("Tinggi Jenjang (m):", 5.0, 15.0, 10.0, 1.0)
+        b_angle = b3.slider("Sudut Single Bench (°):", 45.0, 75.0, 60.0, 1.0)
+        b_berm = b4.slider("Lebar Berm (m):", 2.0, 10.0, 4.2, 0.2)
+
+        sec_disp, fem_disp, ov_ang = build_benched_pit_slope(
+            roi_m, n_benches=n_benches, bench_height=b_height,
+            bench_angle=b_angle, berm_width=b_berm,
+            center_x=cx3, center_y=cy3, azimuth_deg=az3,
+            ru=ru_val, kh=kh_val, cond=cond_dict,
+        )
+        card_title = f"Pit {b_angle:.0f}° / Overall {ov_ang:.1f}°"
+    else:
+        sec_disp = active_2d
+        fem_disp = fem_2d
+        ov_ang = None
+        card_title = f"Section A-A' (Az {az3:.0f}°)"
+
+    f1, f2, f3, f4 = st.columns([1.1, 0.9, 0.9, 0.9])
+    fem_mode = f1.radio("Inspeksi Interaktif:", ["Deformasi Total (mm)", "Mohr-Coulomb Stress Ratio"], horizontal=True)
+    f2.metric("SF 2D Bishop", f"{sec_disp['sf_bishop_2d']:.3f}", f"Overall {ov_ang}°" if ov_ang else None)
+    f3.metric("Deformasi Maksimum", f"{fem_disp['max_disp_mm']:.2f} mm")
+    f4.metric("Max Stress Ratio (τ/τ_allow)", f"{float(fem_disp['stress_ratio'].max()):.2f}")
+
+    pts_f = fem_disp["pts"]
+    tc = fem_disp["tri_centers"]
     fig_fem = go.Figure()
 
     if fem_mode.startswith("Deformasi"):
         fig_fem.add_trace(go.Scatter(
             x=pts_f[:, 0], y=pts_f[:, 1], mode="markers",
             marker=dict(
-                size=9, color=fem_2d["u_tot_mm"], colorscale="Turbo",
+                size=8, color=fem_disp["u_tot_mm"], colorscale="Turbo",
                 colorbar=dict(title="Disp (mm)"), showscale=True,
             ),
             name="Deformasi Nodal (mm)",
@@ -743,7 +777,7 @@ with tab3:
         fig_fem.add_trace(go.Scatter(
             x=tc[:, 0], y=tc[:, 1], mode="markers",
             marker=dict(
-                size=10, symbol="square", color=fem_2d["stress_ratio"],
+                size=9, symbol="square", color=fem_disp["stress_ratio"],
                 colorscale="YlOrRd", cmin=0.0, cmax=1.5,
                 colorbar=dict(title="Stress Ratio"), showscale=True,
             ),
@@ -752,7 +786,7 @@ with tab3:
         ))
 
     fig_fem.add_trace(go.Scatter(
-        x=fem_2d["d_grid"], y=fem_2d["z_top_grid"], mode="lines",
+        x=fem_disp["d_grid"], y=fem_disp["z_top_grid"], mode="lines",
         line=dict(color="#38bdf8", width=3), name="Profil Lereng DTM",
     ))
     fig_fem.update_layout(
@@ -761,20 +795,22 @@ with tab3:
         margin=dict(l=10, r=10, t=20, b=10),
     )
     fem_card_svg = _svg_fem_card(
-        fem_2d, active_2d, cond=cond_dict,
-        title=f"FEM 2D SSR (Az {active_2d.get('azimuth_deg', crit['azimuth_deg']):.0f}°)" if 'azimuth_deg' in active_2d else f"FEM 2D SSR (Az {crit['azimuth_deg']:.0f}°)",
-        sf_val=active_2d["sf_bishop_2d"],
+        fem_disp, sec_disp, cond=cond_dict,
+        title=card_title,
+        sf_val=sec_disp["sf_bishop_2d"],
     )
-    st.markdown("**Kartu Kontur Pita Geser FEM 2D (SSR Shear Band) + Vektor Deformasi:**")
+    st.markdown("**Kartu Kontur Pita Geser FEM 2D Halus (SSR Shear Band + Litologi & RMR89):**")
     st.components.v1.html(f'<div style="background:#fff;padding:6px;border-radius:8px;">{fem_card_svg}</div>', height=475)
 
-    show_grid12 = st.checkbox("Tampilkan Matriks Grid 12 Model (3 Skala × 4 Skenario, seperti Figure 2 Publikasi)", value=True)
+    show_grid12 = st.checkbox("Tampilkan Matriks Grid 12 Model (3 Sudut Bench × 4 Skenario, seperti Figure 2 Publikasi)", value=True)
     if show_grid12:
-        rb3 = roi_m["roi_box"]
-        cx3 = float(locals().get("off_x", 0.5 * (rb3["x_min"] + rb3["x_max"])))
-        cy3 = float(locals().get("off_y", 0.5 * (rb3["y_min"] + rb3["y_max"])))
-        az3 = float(locals().get("az_2d", crit["azimuth_deg"]))
-        fem_12_tab3 = build_fem_12_grid_html(roi_m, cx3, cy3, az3, ru_val, kh_val, cond=cond_dict)
+        if fem_prof_mode.startswith("Desain Pit"):
+            fem_12_tab3 = build_benched_12_grid_html(
+                roi_m, n_benches=n_benches, bench_height=b_height, berm_width=b_berm,
+                center_x=cx3, center_y=cy3, azimuth_deg=az3, ru=ru_val, kh=kh_val, cond=cond_dict,
+            )
+        else:
+            fem_12_tab3 = build_fem_12_grid_html(roi_m, cx3, cy3, az3, ru_val, kh_val, cond=cond_dict)
         st.components.v1.html(f'<div style="background:#fff;padding:8px;border-radius:8px;">{fem_12_tab3}</div>', height=820, scrolling=True)
 
     with st.expander("🔍 Inspeksi Interaktif Titik & Elemen FEM 2D", expanded=False):
@@ -828,10 +864,16 @@ with tab4:
     fig_plan_rep.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
     fig_plan_rep_html = fig_plan_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": True, "scrollZoom": True})
 
-    fem_12_rep_html = build_fem_12_grid_html(roi_m, sec_cx, sec_cy, sec_az, ru_val, kh_val, cond=cond_dict)
+    if fem_prof_mode.startswith("Desain Pit"):
+        fem_12_rep_html = build_benched_12_grid_html(
+            roi_m, n_benches=n_benches, bench_height=b_height, berm_width=b_berm,
+            center_x=sec_cx, center_y=sec_cy, azimuth_deg=sec_az, ru=ru_val, kh=kh_val, cond=cond_dict,
+        )
+    else:
+        fem_12_rep_html = build_fem_12_grid_html(roi_m, sec_cx, sec_cy, sec_az, ru_val, kh_val, cond=cond_dict)
 
     report_html_str = build_geotech_report_html(
-        lem_3d, active_2d, fem_2d, ru_val, kh_val,
+        lem_3d, sec_disp, fem_disp, ru_val, kh_val,
         cond=cond_dict,
         multi_scale_df=multi_scale_df if not rep_scope.endswith("3D") else None,
         report_scope=rep_scope,
