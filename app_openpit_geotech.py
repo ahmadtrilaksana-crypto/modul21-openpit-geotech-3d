@@ -25,6 +25,7 @@ from pit_slope_engine import (
     run_auto_2d_lem,
     run_independent_2d_search,
     build_multi_scale_summary,
+    build_sensitivity_matrix,
     run_2d_fem_slope,
     export_slip_obj,
     export_slip_dxf,
@@ -782,6 +783,10 @@ with tab4:
         roi_m, center_x=sec_cx, center_y=sec_cy, azimuth_deg=sec_az,
         ru=ru_val, kh=kh_val, cond=cond_dict,
     )
+    sens_df = build_sensitivity_matrix(
+        roi_m, center_x=sec_cx, center_y=sec_cy, azimuth_deg=sec_az,
+        ru=ru_val, kh=kh_val, cond=cond_dict,
+    )
 
     st.markdown("### Rekapitulasi Stabilitas Multi-Skala (Single Bench / Inter-Ramp / Overall)")
     st.dataframe(multi_scale_df, use_container_width=True)
@@ -791,12 +796,15 @@ with tab4:
     polar_csv = polar_df.to_csv(index=False).encode("utf-8")
     slices_csv = sec_2d["slices_df"].to_csv(index=False).encode("utf-8")
     ms_csv = multi_scale_df.to_csv(index=False).encode("utf-8")
-    report_html = build_geotech_report_html(
+    report_html_str = build_geotech_report_html(
         lem_3d, active_2d, fem_2d, ru_val, kh_val,
         cond=cond_dict,
         multi_scale_df=multi_scale_df if not rep_scope.endswith("3D") else None,
         report_scope=rep_scope,
-    ).encode("utf-8")
+        roi=roi_m,
+        sens_df=sens_df,
+    )
+    report_html = report_html_str.encode("utf-8")
 
     e1, e2, e3 = st.columns(3)
     e1.download_button(
@@ -827,4 +835,7 @@ with tab4:
     )
 
     st.markdown("### Ringkasan Tabel Multi-Arah (0°–360°)")
-    st.dataframe(polar_df, use_container_width=True, height=300)
+    st.dataframe(polar_df, use_container_width=True, height=240)
+
+    with st.expander("👁️ Preview Laporan Teknis Bergambar (3D Isometric + 2D + Polar + Sensitivitas)", expanded=True):
+        st.components.v1.html(report_html_str, height=780, scrolling=True)
