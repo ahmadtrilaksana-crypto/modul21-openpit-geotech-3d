@@ -177,15 +177,25 @@ def generate_demo_openpit_data(seed: int = 42) -> dict:
     }
 
 
+from pit_slope_engine import parse_str_lines
+
+
 def load_integrated_modul20_modul08_data() -> dict:
     """
     Memuat dataset terintegrasi nyata:
     - Block Model Geoteknik 3D dari Modul 20 (Sample_Data_125)
-    - DTM Desain Jenjang & Ramp Pit 3D dari Modul 08 (interactive_pit_design_clipped_topo)
+    - String & DTM Desain Jenjang & Ramp Pit 3D dari Modul 08 (Pit_Design_Modul08.str)
     """
     base_dir = os.path.dirname(os.path.abspath(__file__))
     samp_dir = os.path.join(base_dir, "Sample_Integrated")
-    dtm_df = pd.read_csv(os.path.join(samp_dir, "Pit_Design_Modul08_DTM.csv"))
+    str_path = os.path.join(samp_dir, "Pit_Design_Modul08.str")
+    str_df = None
+    if os.path.exists(str_path):
+        with open(str_path, "rb") as f:
+            str_df = parse_str_lines(f.read())
+        dtm_df = str_df[["X", "Y", "Z"]].drop_duplicates().reset_index(drop=True)
+    else:
+        dtm_df = pd.read_csv(os.path.join(samp_dir, "Pit_Design_Modul08_DTM.csv"))
     bm_df = pd.read_csv(os.path.join(samp_dir, "Block_Model_Modul20_125Bor.csv"))
     if float(bm_df["density"].median()) < 5.0:
         bm_df["density"] = (bm_df["density"] * 9.81).round(2)
@@ -201,6 +211,7 @@ def load_integrated_modul20_modul08_data() -> dict:
     }
     return {
         "dtm_df": dtm_df,
+        "str_df": str_df,
         "block_model_df": bm_df,
         "default_roi": default_roi,
     }
