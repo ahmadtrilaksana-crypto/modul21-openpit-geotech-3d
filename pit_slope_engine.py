@@ -161,8 +161,36 @@ def _parse_dxf_vertices(text: str):
     return np.asarray(verts, dtype=float)
 
 
+def _parse_str_dtm_vertices(text: str):
+    """Membaca format mining string (.str) & digital terrain (.dtm): StringID, Y, X, Z."""
+    verts = []
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.replace(";", ",").split(",")]
+        if len(parts) < 4:
+            continue
+        try:
+            sid = int(float(parts[0]))
+            if sid == 0:
+                continue
+            c1, c2, c3 = float(parts[1]), float(parts[2]), float(parts[3])
+            if abs(c1) < 1e-6 and abs(c2) < 1e-6 and abs(c3) < 1e-6:
+                continue
+            # Format mining string standar: Y (Northing) di kolom 2, X (Easting) di kolom 3, Z di kolom 4
+            # Auto-detect jika terbalik (Northing UTM umumnya > 1e6 sedangkan Easting < 1e6)
+            if c1 > 1e6 and c2 < 1e6:
+                x, y, z = c2, c1, c3
+            elif c2 > 1e6 and c1 < 1e6:
+                x, y, z = c1, c2, c3
+            else:
+                x, y, z = c2, c1, c3
+            verts.append([x, y, z])
+        except ValueError:
+            continue
+    return np.asarray(verts, dtype=float)
+
+
 def parse_dtm_file(raw_bytes: bytes, filename: str) -> pd.DataFrame:
-    """Membaca DTM Topografi Pit dari .csv, .xlsx, .obj, .stl, atau .dxf menjadi DataFrame (X, Y, Z)."""
+    """Membaca DTM Topografi Pit dari .csv, .xlsx, .str, .dtm, .obj, .stl, atau .dxf menjadi DataFrame (X, Y, Z)."""
     low = filename.lower()
     if low.endswith((".xlsx", ".xls")):
         df = pd.read_excel(io.BytesIO(raw_bytes))
@@ -170,7 +198,9 @@ def parse_dtm_file(raw_bytes: bytes, filename: str) -> pd.DataFrame:
     if low.endswith(".csv") or low.endswith(".txt"):
         df = pd.read_csv(io.BytesIO(raw_bytes), sep=None, engine="python")
         return _standardize_xyz_df(df)
-    if low.endswith(".obj"):
+    if low.endswith((".str", ".dtm")):
+        verts = _parse_str_dtm_vertices(raw_bytes.decode("utf-8", errors="ignore"))
+    elif low.endswith(".obj"):
         verts, _ = _parse_obj_vertices_faces(raw_bytes.decode("utf-8", errors="ignore"))
     elif low.endswith(".stl"):
         verts = _parse_stl_vertices(raw_bytes)
