@@ -170,17 +170,18 @@ grid_n = st.sidebar.selectbox("Resolusi Grid ROI (N×N):", [28, 36, 44], index=1
 # CACHED COMPUTATION
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner="Memotong DTM & Block Model serta menjalankan 3D LEM Multi-Arah...")
-def _run_full_pipeline(_dtm_df, _bm_df, _roi_box, _roi_solid, _grid_n, _az_step, _ru, _kh):
-    roi_m = prepare_roi_model(_dtm_df, _bm_df, _roi_box, roi_solid=_roi_solid, grid_n=_grid_n)
-    lem_3d = run_3d_lem_analysis(roi_m, azimuth_step=_az_step, ru=_ru, kh=_kh)
-    sec_2d = run_auto_2d_lem(roi_m, lem_3d["critical"], ru=_ru, kh=_kh)
-    fem_2d = run_2d_fem_slope(roi_m, sec_2d, kh=_kh)
+def _run_full_pipeline(dtm_df, bm_df, roi_box, grid_n, az_step, ru, kh, _roi_solid=None, roi_solid_sig=""):
+    roi_m = prepare_roi_model(dtm_df, bm_df, roi_box, roi_solid=_roi_solid, grid_n=grid_n)
+    lem_3d = run_3d_lem_analysis(roi_m, azimuth_step=az_step, ru=ru, kh=kh)
+    sec_2d = run_auto_2d_lem(roi_m, lem_3d["critical"], ru=ru, kh=kh)
+    fem_2d = run_2d_fem_slope(roi_m, sec_2d, kh=kh)
     return roi_m, lem_3d, sec_2d, fem_2d
 
 
 try:
+    roi_sig = f"{len(roi_solid_parsed['verts'])}" if roi_solid_parsed is not None else "box"
     roi_m, lem_3d, sec_2d, fem_2d = _run_full_pipeline(
-        dtm_df, bm_df, roi_box, roi_solid_parsed, grid_n, az_step, ru_val, kh_val
+        dtm_df, bm_df, roi_box, grid_n, az_step, ru_val, kh_val, _roi_solid=roi_solid_parsed, roi_solid_sig=roi_sig
     )
 except Exception as exc:
     st.error(f"Gagal menjalankan analisa geoteknik: {exc}")
