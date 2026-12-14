@@ -299,11 +299,20 @@ with tab1:
             ))
 
     if show_slip:
-        z_sl_plot = np.where(crit["active"], crit["z_slip"], np.nan)
+        xc_c, yc_c, zc_c = crit["center"]
+        r_m, r_t = crit["r_main"], crit["r_trans"]
+        th_c = math.radians(crit["azimuth_deg"])
+        ux_c, uy_c = math.sin(th_c), math.cos(th_c)
+        tx_c, ty_c = math.cos(th_c), -math.sin(th_c)
+        u_vis = (vgx - xc_c) * ux_c + (vgy - yc_c) * uy_c
+        t_vis = (vgx - xc_c) * tx_c + (vgy - yc_c) * ty_c
+        rad_vis = 1.0 - (u_vis / r_m) ** 2 - (t_vis / r_t) ** 2
+        z_sl_vis = np.where(rad_vis > 0.0, zc_c - r_m * np.sqrt(np.maximum(0.0, rad_vis)), np.nan)
+        z_sl_plot = np.where((z_sl_vis < vz_dtm - 0.15) & (z_sl_vis >= roi_m["roi_box"]["z_min"]), z_sl_vis, np.nan)
         fig3d.add_trace(go.Surface(
-            x=gx, y=gy, z=z_sl_plot,
+            x=vgx, y=vgy, z=z_sl_plot,
             colorscale=[[0, "#ef4444"], [1, "#991b1b"]],
-            showscale=False, opacity=0.65,
+            showscale=False, opacity=0.70,
             name=f"Bidang Gelincir Kritis (SF={crit['sf_bishop']:.2f})",
             contours=dict(
                 x=dict(show=True, color="#fecaca", width=1),
