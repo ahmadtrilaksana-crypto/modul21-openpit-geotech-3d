@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core.auth_portal import check_authentication, render_auth_sidebar
-from pit_geotech_sample import generate_demo_openpit_data
+from pit_geotech_sample import generate_demo_openpit_data, load_integrated_modul20_modul08_data
 from pit_slope_engine import (
     standardize_block_model,
     parse_dtm_file,
@@ -66,18 +66,27 @@ render_auth_sidebar()
 st.sidebar.header("📂 1. Input Data Geoteknik")
 data_src = st.sidebar.radio(
     "Sumber Data:",
-    ["Demo Pit Multi-Bench & Block Model (Siap Pakai)", "Upload Block Model + DTM Sendiri"],
+    [
+        "Demo 1: Pit Multi-Bench & Block Model (Siap Pakai)",
+        "Demo 2: Terintegrasi Modul 20 (125 Bor) + Desain Pit 3D (Modul 08)",
+        "Upload Block Model + DTM Sendiri",
+    ],
 )
 
 roi_solid_parsed = None
-if data_src.startswith("Demo"):
+if data_src.startswith("Demo 1"):
     demo = generate_demo_openpit_data(seed=42)
+    dtm_df = demo["dtm_df"]
+    bm_df = demo["block_model_df"]
+    init_roi = demo["default_roi"]
+elif data_src.startswith("Demo 2"):
+    demo = load_integrated_modul20_modul08_data()
     dtm_df = demo["dtm_df"]
     bm_df = demo["block_model_df"]
     init_roi = demo["default_roi"]
 else:
     up_bm = st.sidebar.file_uploader("Upload Block Model 3D (.csv dari Tahap 1)", type=["csv", "xlsx"])
-    up_dtm = st.sidebar.file_uploader("Upload DTM Topografi Pit (.csv/.obj/.stl/.dxf)", type=["csv", "xlsx", "obj", "stl", "dxf"])
+    up_dtm = st.sidebar.file_uploader("Upload DTM / Desain Pit (.csv/.str/.dtm/.obj/.stl/.dxf)", type=["csv", "xlsx", "str", "dtm", "obj", "stl", "dxf"])
     up_roi = st.sidebar.file_uploader("Opsional: Upload 3D Solid ROI (.obj/.stl/.dxf)", type=["obj", "stl", "dxf"])
 
     if not (up_bm and up_dtm):
