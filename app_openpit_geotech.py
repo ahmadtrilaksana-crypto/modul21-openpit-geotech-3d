@@ -26,6 +26,7 @@ from pit_slope_engine import (
     run_independent_2d_search,
     build_multi_scale_summary,
     build_sensitivity_matrix,
+    build_fem_12_grid_html,
     _svg_fem_card,
     run_2d_fem_slope,
     export_slip_obj,
@@ -760,12 +761,22 @@ with tab3:
         margin=dict(l=10, r=10, t=20, b=10),
     )
     fem_card_svg = _svg_fem_card(
-        fem_2d, sec_2d, cond=cond_dict,
-        title=f"FEM 2D (Az {crit['azimuth_deg']:.0f}°)",
-        sf_val=sec_2d["sf_bishop_2d"],
+        fem_2d, active_2d, cond=cond_dict,
+        title=f"FEM 2D SSR (Az {active_2d.get('azimuth_deg', crit['azimuth_deg']):.0f}°)" if 'azimuth_deg' in active_2d else f"FEM 2D SSR (Az {crit['azimuth_deg']:.0f}°)",
+        sf_val=active_2d["sf_bishop_2d"],
     )
-    st.markdown("**Kartu Kontur Pita Geser FEM 2D + Vektor Deformasi (Gaya Publikasi):**")
+    st.markdown("**Kartu Kontur Pita Geser FEM 2D (SSR Shear Band) + Vektor Deformasi:**")
     st.components.v1.html(f'<div style="background:#fff;padding:6px;border-radius:8px;">{fem_card_svg}</div>', height=475)
+
+    show_grid12 = st.checkbox("Tampilkan Matriks Grid 12 Model (3 Skala × 4 Skenario, seperti Figure 2 Publikasi)", value=True)
+    if show_grid12:
+        rb3 = roi_m["roi_box"]
+        cx3 = float(locals().get("off_x", 0.5 * (rb3["x_min"] + rb3["x_max"])))
+        cy3 = float(locals().get("off_y", 0.5 * (rb3["y_min"] + rb3["y_max"])))
+        az3 = float(locals().get("az_2d", crit["azimuth_deg"]))
+        fem_12_tab3 = build_fem_12_grid_html(roi_m, cx3, cy3, az3, ru_val, kh_val, cond=cond_dict)
+        st.components.v1.html(f'<div style="background:#fff;padding:8px;border-radius:8px;">{fem_12_tab3}</div>', height=820, scrolling=True)
+
     with st.expander("🔍 Inspeksi Interaktif Titik & Elemen FEM 2D", expanded=False):
         st.plotly_chart(fig_fem, use_container_width=True)
 
@@ -807,15 +818,17 @@ with tab4:
     ms_csv = multi_scale_df.to_csv(index=False).encode("utf-8")
     fig3d_rep = go.Figure(fig3d)
     fig3d_rep.update_layout(height=400, margin=dict(l=0, r=0, t=6, b=0))
-    fig3d_rep_html = fig3d_rep.to_html(full_html=False, include_plotlyjs="cdn", config={"displayModeBar": False})
+    fig3d_rep_html = fig3d_rep.to_html(full_html=False, include_plotlyjs="cdn", config={"displayModeBar": True, "scrollZoom": True})
 
     fig2d_rep = go.Figure(fig2d)
     fig2d_rep.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
-    fig2d_rep_html = fig2d_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": False})
+    fig2d_rep_html = fig2d_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": True, "scrollZoom": True})
 
     fig_plan_rep = go.Figure(fig_plan)
     fig_plan_rep.update_layout(height=360, margin=dict(l=10, r=10, t=10, b=10))
-    fig_plan_rep_html = fig_plan_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": False})
+    fig_plan_rep_html = fig_plan_rep.to_html(full_html=False, include_plotlyjs=False, config={"displayModeBar": True, "scrollZoom": True})
+
+    fem_12_rep_html = build_fem_12_grid_html(roi_m, sec_cx, sec_cy, sec_az, ru_val, kh_val, cond=cond_dict)
 
     report_html_str = build_geotech_report_html(
         lem_3d, active_2d, fem_2d, ru_val, kh_val,
@@ -827,6 +840,7 @@ with tab4:
         fig3d_html=fig3d_rep_html,
         fig_2d_html=fig2d_rep_html,
         fig_plan_html=fig_plan_rep_html,
+        fem_12_html=fem_12_rep_html,
     )
     report_html = report_html_str.encode("utf-8")
 
