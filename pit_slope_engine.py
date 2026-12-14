@@ -1411,6 +1411,276 @@ def build_multi_scale_summary(
     return pd.DataFrame(rows)
 
 
+def _svg_3d_isometric_slope(roi: dict, crit: dict, width: int = 520, height: int = 340) -> str:
+    """Merender proyeksi 3D Isometric permukaan lereng + bidang gelincir kritis merah (SVG)."""
+    if roi is None:
+        return ""
+    gx, gy, z_dtm = roi["gx"], roi["gy"], roi["z_dtm"]
+    z_sl = crit["z_slip"]
+    act = crit["active"]
+    ny, nx = gx.shape
+    step_y = max(1, ny // 18)
+    step_x = max(1, nx // 18)
+
+    x0, x1 = float(gx.min()), float(gx.max())
+    y0, y1 = float(gy.min()), float(gy.max())
+    z0 = float(np.nanmin(z_dtm))
+    z1 = max(z0 + 1.0, float(np.nanmax(z_dtm)))
+    dx_s = max(1.0, x1 - x0)
+    dy_s = max(1.0, y1 - y0)
+    dz_s = max(1.0, z1 - z0)
+    z_ratio = min(0.55, max(0.18, dz_s / max(dx_s, dy_s) * 1.3))
+
+    def _proj(x, y, z):
+        xn = (x - x0) / dx_s - 0.5
+        yn = (y - y0) / dy_s - 0.5
+        zn = (z - z0) / dz_s
+        px = width * 0.50 + (xn - yn) * (width * 0.38)
+        py = height * 0.62 + (xn + yn) * (height * 0.22) - zn * (height * z_ratio)
+        return px, py
+
+    polys = []
+    for iy in range(0, ny - step_y, step_y):
+        for ix in range(0, nx - step_x, step_x):
+            iy2 = min(ny - 1, iy + step_y)
+            ix2 = min(nx - 1, ix + step_x)
+            pts = [
+                _proj(gx[iy, ix], gy[iy, ix], z_dtm[iy, ix]),
+                _proj(gx[iy, ix2], gy[iy, ix2], z_dtm[iy, ix2]),
+                _proj(gx[iy2, ix2], gy[iy2, ix2], z_dtm[iy2, ix2]),
+                _proj(gx[iy2, ix], gy[iy2, ix], z_dtm[iy2, ix]),
+            ]
+            z_avg = 0.25 * (z_dtm[iy, ix] + z_dtm[iy, ix2] + z_dtm[iy2, ix2] + z_dtm[iy2, ix])
+            t = (z_avg - z0) / dz_s
+            r_c = int(34 + 60 * t)
+            g_c = int(125 + 65 * t)
+            b_c = int(75 + 40 * t)
+            p_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+            polys.append(f'<polygon points="{p_str}" fill="rgb({r_c},{g_c},{b_c})" fill-opacity="0.82" stroke="#1e293b" stroke-width="0.6"/>')
+
+            if act[iy, ix] and act[iy2, ix2] and not (np.isnan(z_sl[iy, ix]) or np.isnan(z_sl[iy2, ix2])):
+                spts = [
+                    _proj(gx[iy, ix], gy[iy, ix], z_sl[iy, ix]),
+                    _proj(gx[iy, ix2], gy[iy, ix2], z_sl[iy, ix2] if not np.isnan(z_sl[iy, ix2]) else z_sl[iy, ix]),
+                    _proj(gx[iy2, ix2], gy[iy2, ix2], z_sl[iy2, ix2]),
+                    _proj(gx[iy2, ix], gy[iy2, ix], z_sl[iy2, ix] if not np.isnan(z_sl[iy2, ix]) else z_sl[iy2, ix2]),
+                ]
+                sp_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in spts)
+                polys.append(f'<polygon points="{sp_str}" fill="#dc2626" fill-opacity="0.72" stroke="#fecaca" stroke-width="0.7"/>')
+
+    # Panah arah longsor kritis
+    arrow_svg = ""
+    if np.any(act):
+        xm = float(np.mean(gx[act]))
+        ym = float(np.mean(gy[act]))
+        zm = float(np.mean(z_dtm[act])) + 3.0
+        th = math.radians(crit["azimuth_deg"])
+        xe = xm + 0.16 * dx_s * math.sin(th)
+        ye = ym + 0.16 * dy_s * math.cos(th)
+        ze = zm - 0.15 * dz_s
+        x1p, y1p = _proj(xm, ym, zm)
+        x2p, y2p = _proj(xe, ye, ze)
+        arrow_svg = (
+            f'<line x1="{x1p:.1f}" y1="{y1p:.1f}" x2="{x2p:.1f}" y2="{y2p:.1f}" stroke="#facc15" stroke-width="3.5" stroke-linecap="round"/>'
+            f'<circle cx="{x2p:.1f}" cy="{y2p:.1f}" r="4.5" fill="#ef4444" stroke="#facc15" stroke-width="1.5"/>'
+        )
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#0f172a;border-radius:8px;">'
+        + "".join(polys)
+        + arrow_svg
+        + f'<text x="12" y="20" fill="#e2e8f0" font-size="11" font-weight="bold">3D Isometric: Lereng Pit (Hijau) &amp; Bidang Gelincir Kritis (Merah, Az {crit["azimuth_deg"]:.0f}&deg;)</text>'
+        + f'<text x="12" y="{height-10}" fill="#facc15" font-size="10">SF 3D Bishop: {crit["sf_bishop"]:.3f} | Vol: {crit["volume_m3"]:,.0f} m&sup3; | Tonase: {crit["tonnage_ton"]:,.0f} ton</text>'
+        + "</svg>"
+    )
+
+
+def _svg_2d_cross_section(sec_2d: dict, cond: dict = None, width: int = 520, height: int = 300) -> str:
+    """Merender penampang 2D + lingkaran kritis + muka air tanah + ground support (SVG)."""
+    cond = cond or {}
+    dist = sec_2d["dist"]
+    zd = sec_2d["z_dtm"]
+    zs = sec_2d["z_slip"]
+    d0, d1 = float(dist[0]), float(dist[-1])
+    z_all = zd[~np.isnan(zd)]
+    z_min = float(np.nanmin(zs)) if np.any(~np.isnan(zs)) else float(np.min(z_all)) - 10.0
+    z_min = min(z_min, float(np.min(z_all)) - 8.0)
+    z_max = float(np.max(z_all)) + 8.0
+
+    pad_l, pad_r, pad_t, pad_b = 44, 16, 26, 30
+    pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
+
+    def _sx(d):
+        return pad_l + (d - d0) / max(1.0, d1 - d0) * pw
+
+    def _sy(z):
+        return pad_t + (1.0 - (z - z_min) / max(1.0, z_max - z_min)) * ph
+
+    dtm_pts = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(dist, zd))
+    ground_poly = dtm_pts + f" {_sx(d1):.1f},{_sy(z_min):.1f} {_sx(d0):.1f},{_sy(z_min):.1f}"
+
+    slip_svg = ""
+    act = (~np.isnan(zs)) & (zs < zd)
+    if np.any(act):
+        da, zda, zsa = dist[act], zd[act], zs[act]
+        mass_pts = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(da, zda))
+        mass_pts += " " + " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(da[::-1], zsa[::-1]))
+        arc_pts = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(da, zsa))
+        slip_svg = (
+            f'<polygon points="{mass_pts}" fill="rgba(239,68,68,0.35)"/>'
+            f'<polyline points="{arc_pts}" fill="none" stroke="#ef4444" stroke-width="2.5"/>'
+        )
+
+    wt_svg = ""
+    gw_mode = cond.get("gw_mode", "ru")
+    if gw_mode == "depth":
+        z_wt = zd - float(cond.get("gw_depth_m", 8.0))
+        wt_pts = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(dist, z_wt))
+        wt_svg = f'<polyline points="{wt_pts}" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="5,4"/>'
+    elif gw_mode == "elev":
+        y_wt = _sy(float(cond.get("gw_elev_m", 120.0)))
+        wt_svg = f'<line x1="{pad_l}" y1="{y_wt:.1f}" x2="{width-pad_r}" y2="{y_wt:.1f}" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="5,4"/>'
+
+    bolt_svg = ""
+    if cond.get("support_enabled", False) and np.any(act):
+        da, zda = dist[act], zd[act]
+        step_b = max(1, len(da) // 5)
+        blen = float(cond.get("bolt_length_m", 10.0))
+        th_b = math.radians(float(cond.get("bolt_angle_deg", 15.0)))
+        sdir = -1.0 if zd[-1] < zd[0] else 1.0
+        for bi in range(0, len(da), step_b):
+            x_a, y_a = _sx(da[bi]), _sy(zda[bi])
+            x_b = _sx(da[bi] + sdir * blen * math.cos(th_b))
+            y_b = _sy(zda[bi] - blen * math.sin(th_b))
+            bolt_svg += f'<line x1="{x_a:.1f}" y1="{y_a:.1f}" x2="{x_b:.1f}" y2="{y_b:.1f}" stroke="#22c55e" stroke-width="2"/>'
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#0f172a;border-radius:8px;">'
+        f'<polygon points="{ground_poly}" fill="#1e293b"/>'
+        f'{slip_svg}{wt_svg}{bolt_svg}'
+        f'<polyline points="{dtm_pts}" fill="none" stroke="#38bdf8" stroke-width="2.2"/>'
+        f'<text x="12" y="18" fill="#e2e8f0" font-size="11" font-weight="bold">Penampang 2D | Bishop={sec_2d["sf_bishop_2d"]:.3f} | Janbu={sec_2d["sf_janbu_2d"]:.3f} | M-P={sec_2d["sf_mp_2d"]:.3f}</text>'
+        f'<text x="{pad_l}" y="{height-8}" fill="#94a3b8" font-size="10">0 m</text>'
+        f'<text x="{width-55}" y="{height-8}" fill="#94a3b8" font-size="10">{d1-d0:.0f} m</text>'
+        f'<text x="6" y="{pad_t+10}" fill="#94a3b8" font-size="9">{z_max:.0f}m</text>'
+        f'<text x="6" y="{height-pad_b}" fill="#94a3b8" font-size="9">{z_min:.0f}m</text>'
+        + "</svg>"
+    )
+
+
+def _svg_polar_compass(polar_df: pd.DataFrame, crit_az: float, width: int = 340, height: int = 340) -> str:
+    """Merender Grafik Polar / Kompas SF (0-360 deg) sebagai SVG."""
+    cx, cy, rad = width / 2.0, height / 2.0 + 8.0, min(width, height) * 0.36
+    valid = polar_df.dropna(subset=["SF_Bishop_3D"])
+    r_max = max(2.5, float(valid["SF_Bishop_3D"].max()) * 1.1) if len(valid) else 2.5
+
+    rings = ""
+    for rv, col, dash in [(1.2, "#ef4444", "4,3"), (1.5, "#22c55e", "4,3"), (r_max, "#475569", "none")]:
+        rr = (rv / r_max) * rad
+        rings += f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rr:.1f}" fill="none" stroke="{col}" stroke-width="1.2" stroke-dasharray="{dash}"/>'
+
+    axes = ""
+    for deg, lbl in [(0, "0° U"), (90, "90° T"), (180, "180° S"), (270, "270° B")]:
+        th = math.radians(deg)
+        x2, y2 = cx + rad * math.sin(th), cy - rad * math.cos(th)
+        tx, ty = cx + (rad + 18) * math.sin(th) - 12, cy - (rad + 14) * math.cos(th) + 4
+        axes += f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#334155" stroke-width="1"/>'
+        axes += f'<text x="{tx:.1f}" y="{ty:.1f}" fill="#cbd5e1" font-size="10">{lbl}</text>'
+
+    poly_b, crit_dot = "", ""
+    if len(valid) > 0:
+        pts_b = []
+        for _, r in valid.iterrows():
+            th = math.radians(float(r["Azimuth_deg"]))
+            rr = (min(r_max, float(r["SF_Bishop_3D"])) / r_max) * rad
+            px, py = cx + rr * math.sin(th), cy - rr * math.cos(th)
+            pts_b.append(f"{px:.1f},{py:.1f}")
+            if abs(float(r["Azimuth_deg"]) - crit_az) < 1e-3:
+                crit_dot = f'<circle cx="{px:.1f}" cy="{py:.1f}" r="5.5" fill="#ef4444" stroke="#facc15" stroke-width="1.8"/>'
+        pts_b.append(pts_b[0])
+        poly_b = f'<polyline points="{" ".join(pts_b)}" fill="rgba(56,189,248,0.18)" stroke="#38bdf8" stroke-width="2"/>'
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#0f172a;border-radius:8px;">'
+        + rings + axes + poly_b + crit_dot
+        + f'<text x="12" y="18" fill="#e2e8f0" font-size="11" font-weight="bold">Polar SF 3D Bishop (0&deg;&ndash;360&deg;)</text>'
+        + "</svg>"
+    )
+
+
+def build_sensitivity_matrix(
+    roi: dict,
+    center_x: float,
+    center_y: float,
+    azimuth_deg: float,
+    ru: float,
+    kh: float,
+    cond: dict = None,
+) -> pd.DataFrame:
+    """Menjalankan simulasi sensitivitas 4 skenario (Kering, Desain Aktif, +Seismik Tinggi, +Ground Support)."""
+    cond = cond or {}
+    scenarios = [
+        ("1. Kering (ru=0, kh=0)", 0.0, 0.0, {"gw_mode": "ru", "surcharge_kpa": 0.0, "support_enabled": False}),
+        ("2. Kondisi Desain Aktif", ru, kh, cond),
+        ("3. + Seismik Tinggi (kh=0.15g)", ru, 0.15, {**cond, "support_enabled": False}),
+        ("4. + Ground Support (200 kN)", ru, kh, {**cond, "support_enabled": True, "bolt_cap_kn": 200.0, "bolt_spacing_m": 2.0, "bolt_length_m": 12.0}),
+    ]
+    rows = []
+    for label, s_ru, s_kh, s_cond in scenarios:
+        row = {"Skenario": label}
+        for scale in ("Single Bench", "Inter-Ramp", "Overall Slope"):
+            res = run_independent_2d_search(
+                roi, center_x, center_y, azimuth_deg, scale_mode=scale, ru=s_ru, kh=s_kh, cond=s_cond
+            )
+            row[scale] = res["sf_bishop_2d"]
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _svg_sensitivity_chart(sens_df: pd.DataFrame, width: int = 620, height: int = 250) -> str:
+    """Merender Grafik Kurva Sensitivitas FoS antar skenario (seperti Figure 3 standar laporan geoteknik)."""
+    if sens_df is None or len(sens_df) == 0:
+        return ""
+    pad_l, pad_r, pad_t, pad_b = 46, 20, 28, 42
+    pw, ph = width - pad_l - pad_r, height - pad_t - pad_b
+    n = len(sens_df)
+    vals = sens_df[["Single Bench", "Inter-Ramp", "Overall Slope"]].values
+    y_max = max(2.2, min(10.0, float(np.max(vals)) * 1.1))
+
+    def _sx(i):
+        return pad_l + (i / max(1, n - 1)) * pw
+
+    def _sy(v):
+        vv = min(y_max, float(v))
+        return pad_t + (1.0 - vv / y_max) * ph
+
+    y_crit = _sy(1.2)
+    lines = f'<line x1="{pad_l}" y1="{y_crit:.1f}" x2="{width-pad_r}" y2="{y_crit:.1f}" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="5,4"/>'
+    lines += f'<text x="{width-pad_r-65}" y="{y_crit-4:.1f}" fill="#ef4444" font-size="9">Kritis (1.2)</text>'
+
+    colors = {"Single Bench": "#38bdf8", "Inter-Ramp": "#f59e0b", "Overall Slope": "#22c55e"}
+    for col_name, col_hex in colors.items():
+        pts = " ".join(f"{_sx(i):.1f},{_sy(sens_df[col_name].iloc[i]):.1f}" for i in range(n))
+        lines += f'<polyline points="{pts}" fill="none" stroke="{col_hex}" stroke-width="2.4"/>'
+        for i in range(n):
+            px, py = _sx(i), _sy(sens_df[col_name].iloc[i])
+            lines += f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.5" fill="{col_hex}"/>'
+
+    x_lbls = ""
+    for i in range(n):
+        lbl = str(sens_df["Skenario"].iloc[i]).split(".")[1].strip()[:18]
+        x_lbls += f'<text x="{_sx(i)-35:.1f}" y="{height-12}" fill="#cbd5e1" font-size="9">{lbl}</text>'
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#0f172a;border-radius:8px;">'
+        + lines + x_lbls
+        + '<text x="12" y="18" fill="#e2e8f0" font-size="11" font-weight="bold">Grafik Sensitivitas FoS (Biru: Single Bench | Kuning: Inter-Ramp | Hijau: Overall)</text>'
+        + f'<text x="6" y="{pad_t+8}" fill="#94a3b8" font-size="9">{y_max:.1f}</text>'
+        + f'<text x="10" y="{height-pad_b}" fill="#94a3b8" font-size="9">0.0</text>'
+        + "</svg>"
+    )
+
+
 def build_geotech_report_html(
     lem_res: dict,
     sec_2d: dict,
@@ -1420,6 +1690,8 @@ def build_geotech_report_html(
     cond: dict = None,
     multi_scale_df: pd.DataFrame = None,
     report_scope: str = "Lengkap (Single Bench + Inter-Ramp + Overall 3D)",
+    roi: dict = None,
+    sens_df: pd.DataFrame = None,
 ) -> str:
     crit = lem_res["critical"]
     polar = lem_res["polar_df"]
@@ -1441,12 +1713,38 @@ def build_geotech_report_html(
 
     if cond.get("support_enabled", False):
         sup_txt = (
-            f"Aktif — Rock Bolt/Nail {cond.get('bolt_cap_kn', 150.0):.0f} kN, "
+            f"Aktif &mdash; Rock Bolt/Nail {cond.get('bolt_cap_kn', 150.0):.0f} kN, "
             f"Spasi {cond.get('bolt_spacing_m', 2.5):.1f} m, Panjang {cond.get('bolt_length_m', 10.0):.1f} m, "
             f"Sudut {cond.get('bolt_angle_deg', 15.0):.0f}&deg;"
         )
     else:
         sup_txt = "Tidak Ada (Lereng Alami Tanpa Perkuatan)"
+
+    # Tabel Parameter Material Geoteknik per Litologi dari Block Model
+    mat_html = ""
+    if roi is not None and "bm_clip" in roi and len(roi["bm_clip"]) > 0:
+        bm_c = roi["bm_clip"]
+        grp = bm_c.groupby("Litologi", as_index=False).agg(
+            Blok=("XC", "count"),
+            c_mean=("c", "mean"),
+            phi_mean=("phi", "mean"),
+            dens_mean=("density", "mean"),
+            rmr_mean=("RMR", "mean"),
+            ucs_mean=("UCS", "mean"),
+        )
+        mat_rows = ""
+        for _, mr in grp.iterrows():
+            mat_rows += (
+                f"<tr><td style='text-align:left'><b>{mr['Litologi']}</b></td>"
+                f"<td>{int(mr['Blok'])}</td><td>{mr['c_mean']:.1f}</td><td>{mr['phi_mean']:.1f}&deg;</td>"
+                f"<td>{mr['dens_mean']:.1f}</td><td>{mr['rmr_mean']:.1f}</td><td>{mr['ucs_mean']:.1f}</td></tr>"
+            )
+        mat_html = f"""
+  <h2>1. Parameter Kekuatan Material Geoteknik (Block Model ROI)</h2>
+  <table>
+    <tr><th>Litologi</th><th>Jml Blok</th><th>Kohesi c (kPa)</th><th>Sudut Geser &phi; (&deg;)</th><th>Unit Weight (kN/m&sup3;)</th><th>RMR89</th><th>UCS (MPa)</th></tr>
+    {mat_rows}
+  </table>"""
 
     ms_html = ""
     if multi_scale_df is not None and len(multi_scale_df) > 0:
@@ -1460,11 +1758,48 @@ def build_geotech_report_html(
                 f"<td style='text-align:center'><b>{mr['Status']}</b></td></tr>"
             )
         ms_html = f"""
-  <h2>Rekapitulasi Stabilitas Multi-Skala (Single Bench / Inter-Ramp / Overall Slope)</h2>
+  <h2>3. Rekapitulasi Stabilitas Multi-Skala (Single Bench / Inter-Ramp / Overall Slope)</h2>
   <table>
     <tr><th>Skala Lereng</th><th>Azimuth</th><th>2D Bishop</th><th>2D Janbu</th><th>2D Morgenstern-Price</th><th>Kedalaman Slip</th><th>Status</th></tr>
     {ms_rows}
   </table>"""
+
+    sens_html = ""
+    if sens_df is not None and len(sens_df) > 0:
+        s_rows = ""
+        for _, sr in sens_df.iterrows():
+            s_rows += (
+                f"<tr><td style='text-align:left'><b>{sr['Skenario']}</b></td>"
+                f"<td>{sr['Single Bench']:.3f}</td><td>{sr['Inter-Ramp']:.3f}</td><td>{sr['Overall Slope']:.3f}</td></tr>"
+            )
+        svg_sens = _svg_sensitivity_chart(sens_df)
+        sens_html = f"""
+  <h2>4. Studi Sensitivitas Multi-Skenario</h2>
+  <table>
+    <tr><th>Skenario Kondisi Lereng</th><th>Single Bench (SF)</th><th>Inter-Ramp (SF)</th><th>Overall Slope (SF)</th></tr>
+    {s_rows}
+  </table>
+  <div style="margin-top:10px">{svg_sens}</div>
+  <div class="cap">Gambar 4: Kurva perbandingan FoS untuk skenario Kering, Desain Aktif, Seismik Tinggi, dan Ground Support.</div>"""
+
+    svg_3d = _svg_3d_isometric_slope(roi, crit) if roi is not None else ""
+    svg_pol = _svg_polar_compass(polar, crit["azimuth_deg"])
+    svg_2d = _svg_2d_cross_section(sec_2d, cond=cond)
+
+    # Rekomendasi otomatis
+    if crit["sf_bishop"] < 1.2:
+        rekom = (
+            "Kondisi lereng tergolong <b>KRITIS (SF &lt; 1.2)</b>. Disarankan: (1) melandaikan sudut lereng atau memperlebar berm, "
+            "(2) menurunkan muka air tanah melalui horizontal drain/dewatering, dan (3) memasang perkuatan <i>Rock Bolt / Soil Nail</i> pada zona kritis."
+        )
+    elif crit["sf_bishop"] < 1.5:
+        rekom = (
+            "Kondisi lereng tergolong <b>WASPADA (1.2 &le; SF &lt; 1.5)</b>. Lakukan pemantauan pergerakan prisma/radar lereng berkala dan jaga sistem drainase permukaan."
+        )
+    else:
+        rekom = (
+            "Kondisi lereng tergolong <b>AMAN (SF &ge; 1.5)</b> terhadap beban statik maupun parameter desain aktif saat ini."
+        )
 
     rows_html = ""
     for _, r in polar.iterrows():
@@ -1481,21 +1816,26 @@ def build_geotech_report_html(
 <meta charset="utf-8"/>
 <title>Laporan Analisa Geoteknik Open Pit 3D &amp; 2D - Modul 21</title>
 <style>
-  body {{ font-family: Arial, sans-serif; margin: 28px; color: #1e293b; }}
-  h1 {{ color: #0f172a; border-bottom: 2px solid #0284c7; padding-bottom: 6px; }}
-  .kpi {{ display: flex; gap: 16px; flex-wrap: wrap; margin: 16px 0; }}
-  .card {{ border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 16px; min-width: 170px; background: #f8fafc; }}
-  .card b {{ font-size: 20px; color: #0f172a; }}
-  table {{ border-collapse: collapse; width: 100%; margin-top: 14px; font-size: 13px; }}
-  th, td {{ border: 1px solid #cbd5e1; padding: 6px 10px; text-align: right; }}
+  body {{ font-family: Arial, sans-serif; margin: 28px; color: #1e293b; line-height: 1.45; }}
+  h1 {{ color: #0f172a; border-bottom: 3px solid #0284c7; padding-bottom: 6px; margin-bottom: 6px; }}
+  h2 {{ color: #0f172a; margin-top: 22px; border-left: 4px solid #0284c7; padding-left: 8px; font-size: 16px; }}
+  .kpi {{ display: flex; gap: 12px; flex-wrap: wrap; margin: 14px 0; }}
+  .card {{ border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 14px; min-width: 155px; background: #f8fafc; }}
+  .card b {{ font-size: 19px; color: #0f172a; }}
+  .grid2 {{ display: grid; grid-template-columns: 1.35fr 1fr; gap: 14px; margin-top: 12px; align-items: start; }}
+  .cap {{ font-size: 11px; color: #475569; text-align: center; margin-top: 4px; font-style: italic; }}
+  table {{ border-collapse: collapse; width: 100%; margin-top: 10px; font-size: 12.5px; }}
+  th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: right; }}
   th {{ background: #e2e8f0; text-align: center; }}
-  .warn {{ padding: 10px 14px; border-radius: 6px; background: #fef3c7; border: 1px solid #f59e0b; margin: 12px 0; }}
+  .warn {{ padding: 10px 14px; border-radius: 6px; background: #fef3c7; border: 1px solid #f59e0b; margin: 12px 0; font-size: 13px; }}
   .cond {{ padding: 10px 14px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; margin: 12px 0; font-size: 13px; }}
+  .rekom {{ padding: 12px 14px; border-radius: 6px; background: #ecfdf5; border: 1px solid #10b981; margin: 16px 0; font-size: 13px; }}
+  @media print {{ body {{ margin: 12px; }} h2 {{ page-break-after: avoid; }} }}
 </style>
 </head>
 <body>
   <h1>Laporan Analisa Stabilitas Lereng Open Pit 2D &amp; 3D</h1>
-  <p><b>Trilaksana Mining Platform — Modul 21</b> | Jenis Laporan: <b>{report_scope}</b> | Dicetak: {now_str}</p>
+  <p><b>Trilaksana Mining Platform &mdash; Modul 21</b> | Jenis Laporan: <b>{report_scope}</b> | Dicetak: {now_str}</p>
 
   <div class="cond">
     <b>Kondisi Desain Geoteknik:</b><br/>
@@ -1514,19 +1854,23 @@ def build_geotech_report_html(
   </div>
 
   <div class="warn"><b>Cek Batas Solid ROI:</b> {roi_warn}</div>
+  {mat_html}
+
+  <h2>2. Visualisasi 3D Bidang Gelincir Kritis &amp; Grafik Polar (0&deg;&ndash;360&deg;)</h2>
+  <div class="grid2">
+    <div>{svg_3d}<div class="cap">Gambar 1: Proyeksi 3D Isometric lereng pit dan bidang gelincir kritis.</div></div>
+    <div>{svg_pol}<div class="cap">Gambar 2: Distribusi nilai SF 3D multi-arah (0&deg;&ndash;360&deg;).</div></div>
+  </div>
+
   {ms_html}
+  <div style="margin-top:12px">{svg_2d}<div class="cap">Gambar 3: Penampang geoteknik 2D beserta bidang gelincir kritis, muka air tanah, dan ground support.</div></div>
 
-  <h2>Perbandingan SF 3D vs Cross-Section 2D Aktif</h2>
-  <table>
-    <tr><th>Metode</th><th>Nilai SF</th></tr>
-    <tr><td style="text-align:left">3D Bishop Simplified</td><td>{crit['sf_bishop']:.3f}</td></tr>
-    <tr><td style="text-align:left">3D Janbu Simplified</td><td>{crit['sf_janbu']:.3f}</td></tr>
-    <tr><td style="text-align:left">2D Bishop Simplified (Section Aktif)</td><td>{sec_2d['sf_bishop_2d']:.3f}</td></tr>
-    <tr><td style="text-align:left">2D Janbu Simplified (Section Aktif)</td><td>{sec_2d['sf_janbu_2d']:.3f}</td></tr>
-    <tr><td style="text-align:left">2D Morgenstern-Price (GLE)</td><td>{sec_2d['sf_mp_2d']:.3f}</td></tr>
-  </table>
+  {sens_html}
 
-  <h2>Hasil Pencarian Multi-Arah 3D (0&deg; - 360&deg;)</h2>
+  <h2>5. Kesimpulan &amp; Rekomendasi Teknis</h2>
+  <div class="rekom">{rekom}</div>
+
+  <h2>Lampiran: Tabel Hasil Pencarian Multi-Arah 3D (0&deg; &ndash; 360&deg;)</h2>
   <table>
     <tr><th>Azimuth</th><th>SF 3D Bishop</th><th>SF 3D Janbu</th><th>Volume (m&sup3;)</th><th>Tonase (ton)</th></tr>
     {rows_html}
