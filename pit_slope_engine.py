@@ -18,7 +18,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree, Delaunay
-from scipy.interpolate import RegularGridInterpolator
+from scipy.interpolate import RegularGridInterpolator, griddata
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import spsolve
 
@@ -326,14 +326,13 @@ def prepare_roi_model(
     dx = float(xs[1] - xs[0])
     dy = float(ys[1] - ys[0])
 
-    # Interpolasi elevasi DTM pada grid ROI via IDW k=6
-    dtm_tree = cKDTree(dtm_sub[["X", "Y"]].values)
-    dists, idxs = dtm_tree.query(np.column_stack([gx.ravel(), gy.ravel()]), k=min(6, len(dtm_sub)))
-    if dists.ndim == 1:
-        z_grid = dtm_sub["Z"].values[idxs].reshape(gx.shape)
-    else:
-        w = 1.0 / np.maximum(dists, 1e-3) ** 2
-        z_grid = (np.sum(w * dtm_sub["Z"].values[idxs], axis=1) / np.sum(w, axis=1)).reshape(gx.shape)
+    # Interpolasi elevasi DTM pada grid ROI via Triangulasi TIN (Delaunay Linear + Nearest fallback di tepi)
+    pts_xy = dtm_sub[["X", "Y"]].values
+    z_vals = dtm_sub["Z"].values
+    z_grid = griddata(pts_xy, z_vals, (gx, gy), method="linear")
+    if np.any(np.isnan(z_grid)):
+        z_near = griddata(pts_xy, z_vals, (gx, gy), method="nearest")
+        z_grid = np.where(np.isnan(z_grid), z_near, z_grid)
 
     # Active mask jika menggunakan uploaded solid ROI (proyeksi XY)
     active_xy = np.ones(gx.shape, dtype=bool)
@@ -489,8 +488,8 @@ def _eval_3d_slip_surface(
     else:
         f_janbu = f_bishop * 0.95
 
-    f_bishop = float(np.clip(f_bishop, 0.15, 9.99))
-    f_janbu = float(np.clip(f_janbu, 0.15, 9.99))
+    f_bishop = float(np.clip(f_bishop, 0.15, 30.0))
+    f_janbu = float(np.clip(f_janbu, 0.15, 30.0))
 
     # Cek apakah bidang gelincir menyentuh batas Solid ROI
     act_rows, act_cols = np.where(active)
@@ -545,7 +544,7 @@ def run_3d_lem_analysis(
 
     azimuths = np.arange(0, 360, azimuth_step)
     polar_rows = []
-    hazard_sf = np.full_like(z_dtm, 9.99, dtype=float)
+    hazard_sf = np.full_like(z_dtm, 30.0, dtype=float)
     best_global = None
 
     for az in azimuths:
