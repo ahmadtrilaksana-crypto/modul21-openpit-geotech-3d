@@ -525,21 +525,57 @@ with tab2:
         ))
         fig_plan.add_trace(go.Scatter(
             x=active_2d["xs"], y=active_2d["ys"], mode="lines",
-            line=dict(color="#ef4444", width=3), name="Garis Section A–A'",
+            line=dict(color="#cbd5e1", width=2, dash="dot"), name="Garis Section A–A'",
         ))
+        if np.any(act2):
+            xs_fail = active_2d["xs"][act2]
+            ys_fail = active_2d["ys"][act2]
+            zs_fail_dtm = active_2d["z_dtm"][act2]
+            fig_plan.add_trace(go.Scatter(
+                x=xs_fail, y=ys_fail, mode="lines",
+                line=dict(color="#ef4444", width=8),
+                name=f"Zona Longsor (Z {zs_fail_dtm.max():.0f}–{zs_fail_dtm.min():.0f}m)",
+            ))
+            i_mid = len(xs_fail) // 2
+            fig_plan.add_trace(go.Scatter(
+                x=[xs_fail[0], xs_fail[-1]], y=[ys_fail[0], ys_fail[-1]],
+                mode="markers",
+                marker=dict(color="#facc15", size=10, symbol="diamond", line=dict(color="#000", width=1)),
+                name="Batas Crest/Toe Longsor",
+                hovertemplate="X: %{x:.1f}<br>Y: %{y:.1f}<extra></extra>",
+            ))
+            fig_plan.add_trace(go.Scatter(
+                x=[xs_fail[i_mid]], y=[ys_fail[i_mid]],
+                mode="markers+text",
+                marker=dict(color="#facc15", size=12, symbol="star"),
+                text=[f"Kritis Z:{zs_fail_dtm.max():.0f}→{zs_fail_dtm.min():.0f}m"],
+                textposition="middle right",
+                textfont=dict(color="#fef08a", size=11),
+                showlegend=False,
+            ))
         fig_plan.add_trace(go.Scatter(
             x=[active_2d["xs"][0], active_2d["xs"][-1]],
             y=[active_2d["ys"][0], active_2d["ys"][-1]],
             mode="markers+text", text=["A", "A'"], textposition="top center",
-            marker=dict(color="#facc15", size=9), showlegend=False,
+            marker=dict(color="#38bdf8", size=8), showlegend=False,
         ))
         fig_plan.update_layout(
-            height=240, template="plotly_dark",
+            height=260, template="plotly_dark",
             margin=dict(l=10, r=10, t=10, b=10),
             xaxis_title="East (X)", yaxis_title="North (Y)",
             yaxis=dict(scaleanchor="x", scaleratio=1.0),
+            legend=dict(orientation="h", yanchor="bottom", y=1.01, font=dict(size=10)),
         )
         st.plotly_chart(fig_plan, use_container_width=True)
+        if np.any(act2):
+            xs_fail = active_2d["xs"][act2]
+            ys_fail = active_2d["ys"][act2]
+            zs_fail_dtm = active_2d["z_dtm"][act2]
+            st.caption(
+                f"📍 **Lokasi Longsoran pada Peta:** `X: {xs_fail.min():.1f}–{xs_fail.max():.1f}`, "
+                f"`Y: {ys_fail.min():.1f}–{ys_fail.max():.1f}`, "
+                f"`Elevasi Jenjang Z: {zs_fail_dtm.min():.1f}m – {zs_fail_dtm.max():.1f}m`"
+            )
 
         pol_valid = polar_df.dropna(subset=["SF_Bishop_3D"]).copy()
         fig_pol = go.Figure()
