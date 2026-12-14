@@ -5,6 +5,7 @@ Kompatibel 100% dengan format ekspor Block Model 3D dari Modul 20 (Tahap 1).
 Author: Dr. Ir. Ahmad Raymond Trilaksana (ahmad.raymond@trilaksanamining.my.id)
 """
 
+import os
 import numpy as np
 import pandas as pd
 
@@ -169,6 +170,35 @@ def generate_demo_openpit_data(seed: int = 42) -> dict:
         "z_max": 170.0,
     }
 
+    return {
+        "dtm_df": dtm_df,
+        "block_model_df": bm_df,
+        "default_roi": default_roi,
+    }
+
+
+def load_integrated_modul20_modul08_data() -> dict:
+    """
+    Memuat dataset terintegrasi nyata:
+    - Block Model Geoteknik 3D dari Modul 20 (Sample_Data_125)
+    - DTM Desain Jenjang & Ramp Pit 3D dari Modul 08 (interactive_pit_design_clipped_topo)
+    """
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    samp_dir = os.path.join(base_dir, "Sample_Integrated")
+    dtm_df = pd.read_csv(os.path.join(samp_dir, "Pit_Design_Modul08_DTM.csv"))
+    bm_df = pd.read_csv(os.path.join(samp_dir, "Block_Model_Modul20_125Bor.csv"))
+    if float(bm_df["density"].median()) < 5.0:
+        bm_df["density"] = (bm_df["density"] * 9.81).round(2)
+
+    # Default ROI difokuskan ke dinding pit sisi Timur-Utara yang memiliki variasi jenjang & zona lemah
+    default_roi = {
+        "x_min": 334250.0,
+        "x_max": 334720.0,
+        "y_min": 9722380.0,
+        "y_max": 9722740.0,
+        "z_min": 785.0,
+        "z_max": 860.0,
+    }
     return {
         "dtm_df": dtm_df,
         "block_model_df": bm_df,
