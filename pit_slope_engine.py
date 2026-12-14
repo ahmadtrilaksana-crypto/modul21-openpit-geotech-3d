@@ -1697,7 +1697,7 @@ def _svg_sensitivity_chart(sens_df: pd.DataFrame, width: int = 660, height: int 
     )
 
     return (
-        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
+        f'<svg viewBox="0 0 {width} {height}" style="width:100%;max-width:100%;height:auto;max-height:440px;display:block;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
         + grid + axes + lines + x_lbls + legend
         + f'<text x="{width/2:.1f}" y="20" text-anchor="middle" fill="#0f172a" font-size="12.5" font-weight="bold">Comparison of FoS Across Slope Scales &amp; Design Scenarios</text>'
         + f'<text x="14" y="{height/2:.1f}" transform="rotate(-90 14,{height/2:.1f})" text-anchor="middle" fill="#0f172a" font-size="10.5">Factor of Safety (FoS)</text>'
@@ -1810,7 +1810,7 @@ def _svg_fem_card(
     )
 
     return (
-        f'<svg viewBox="0 0 {width} {height}" width="100%" style="background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
+        f'<svg viewBox="0 0 {width} {height}" style="width:100%;max-width:100%;height:auto;max-height:440px;display:block;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;">'
         + leg
         + "".join(tri_svgs)
         + wt_svg
@@ -1835,6 +1835,8 @@ def build_geotech_report_html(
     roi: dict = None,
     sens_df: pd.DataFrame = None,
     fig3d_html: str = "",
+    fig_2d_html: str = "",
+    fig_plan_html: str = "",
 ) -> str:
     crit = lem_res["critical"]
     polar = lem_res["polar_df"]
@@ -1927,7 +1929,8 @@ def build_geotech_report_html(
 
     view_3d_block = fig3d_html if fig3d_html else (_svg_3d_isometric_slope(roi, crit) if roi is not None else "")
     svg_pol = _svg_polar_compass(polar, crit["azimuth_deg"])
-    svg_2d = _svg_2d_cross_section(sec_2d, cond=cond)
+    view_2d_block = fig_2d_html if fig_2d_html else _svg_2d_cross_section(sec_2d, cond=cond)
+    view_plan_block = fig_plan_html if fig_plan_html else ""
     svg_fem = _svg_fem_card(fem_res, sec_2d, cond=cond, title="FEM 2D Model (Section Aktif)", sf_val=sec_2d["sf_bishop_2d"])
 
     # Rekomendasi otomatis
@@ -2007,8 +2010,11 @@ def build_geotech_report_html(
   </div>
 
   {ms_html}
-  <div style="margin-top:12px">{svg_2d}<div class="cap">Gambar 3: Penampang geoteknik 2D beserta bidang gelincir kritis, muka air tanah, dan ground support.</div></div>
-  <div style="margin-top:12px">{svg_fem}<div class="cap">Gambar 3B: Kontur pita geser FEM 2D, panah vektor deformasi, muka air tanah, dan kotak legenda.</div></div>
+  <div class="grid2" style="margin-top:12px">
+    <div>{view_2d_block}<div class="cap">Gambar 3A: Penampang geoteknik 2D beserta litologi, bidang gelincir kritis, muka air tanah, dan ground support.</div></div>
+    <div>{view_plan_block}<div class="cap">Gambar 3B: Peta Plan View kontur pit, garis potong section A&ndash;A&apos;, dan lokasi zona longsor.</div></div>
+  </div>
+  <div style="margin-top:12px">{svg_fem}<div class="cap">Gambar 3C: Kontur pita geser FEM 2D, panah vektor deformasi, muka air tanah, dan kotak legenda.</div></div>
 
   {sens_html}
 
