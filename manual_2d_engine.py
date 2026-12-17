@@ -214,6 +214,11 @@ def evaluate_2d_manual_slip(
     tc_water_pct: float = 0.0,
     pt_load_kn_m: float = 0.0,
     pt_load_x: float = 0.0,
+    support_enabled: bool = False,
+    bolt_cap_kn: float = 150.0,
+    bolt_spacing_m: float = 2.5,
+    bolt_length_m: float = 12.0,
+    bolt_angle_deg: float = 15.0,
     n_slices: int = 32,
 ):
     """
@@ -307,15 +312,34 @@ def evaluate_2d_manual_slip(
     if drv <= 1e-3:
         return None
 
+    # Ground Support (Rock Bolt / Soil Nail / Anchor per meter lebar lereng)
+    r_bolt_sl = np.zeros_like(w_sl)
+    bolt_lines = []
+    if support_enabled and bolt_cap_kn > 0.0 and bolt_spacing_m > 0.1:
+        # Baut dipasang pada zona lereng di mana kedalaman bidang gelincir <= panjang baut
+        active_b = (h_mid > 0.4) & (h_mid <= float(bolt_length_m))
+        t_per_m = float(bolt_cap_kn) / max(0.5, float(bolt_spacing_m))
+        theta_b = alpha + np.radians(float(bolt_angle_deg))
+        bolt_eff = np.maximum(0.25, np.cos(theta_b) + np.sin(theta_b) * tan_phi)
+        r_bolt_sl = np.where(active_b, t_per_m * (b / max(0.5, float(bolt_spacing_m))) * bolt_eff, 0.0)
+        # Bangun koordinat segmen baut untuk visualisasi
+        step_b = max(1, int(round(max(0.5, float(bolt_spacing_m)) / max(0.5, float(np.mean(b))))))
+        dx_b = math.cos(math.radians(float(bolt_angle_deg))) * float(bolt_length_m) * (-slope_dir)
+        dz_b = -math.sin(math.radians(float(bolt_angle_deg))) * float(bolt_length_m)
+        for bi in np.where(active_b)[0][::step_b]:
+            x_h, z_h = float(x_mid[bi]), float(z_top_mid[bi])
+            bolt_lines.append((x_h, z_h, x_h + dx_b, z_h + dz_b))
+    r_bolt_tot = float(np.sum(r_bolt_sl))
+
     # 1. Ordinary / Fellenius
     n_ord = np.maximum(0.0, w_sl * cos_a - u_sl * l_base)
-    f_ord = float(np.sum(c_sl * l_base + n_ord * tan_phi)) / drv
+    f_ord = (float(np.sum(c_sl * l_base + n_ord * tan_phi)) + r_bolt_tot) / drv
 
     # 2. Bishop Simplified
     f_b = max(0.3, f_ord)
     for _ in range(12):
         ma = np.maximum(0.20, cos_a + (sin_a * tan_phi) / max(0.15, f_b))
-        res_b = float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi) / ma))
+        res_b = float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi) / ma)) + r_bolt_tot
         f_new = res_b / drv
         if abs(f_new - f_b) < 1e-3:
             f_b = f_new
@@ -326,7 +350,7 @@ def evaluate_2d_manual_slip(
     drv_j = float(np.sum(w_sl * (np.tan(alpha) + kh))) + v_crack
     if drv_j > 1e-3:
         na = np.maximum(0.20, cos_a ** 2 * (1.0 + np.tan(alpha) * tan_phi / max(0.2, f_b)))
-        f_j = 1.04 * float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi) / na)) / drv_j
+        f_j = 1.04 * (float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi) / na)) + r_bolt_tot) / drv_j
     else:
         f_j = f_b * 0.96
 
@@ -335,7 +359,7 @@ def evaluate_2d_manual_slip(
     theta_s = 0.15
     for _ in range(8):
         ma_s = np.maximum(0.20, cos_a + (sin_a * tan_phi) / max(0.15, f_sp) - 0.10 * math.sin(theta_s))
-        res_s = float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi * math.cos(theta_s)) / ma_s))
+        res_s = float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi * math.cos(theta_s)) / ma_s)) + r_bolt_tot
         f_sp = res_s / drv
         theta_s = float(np.clip(0.30 * (f_sp - f_j), -0.35, 0.45))
 
@@ -347,7 +371,7 @@ def evaluate_2d_manual_slip(
     for _ in range(8):
         psi = np.arctan(lam * f_sin)
         ma_mp = np.maximum(0.20, cos_a + (sin_a * tan_phi) / max(0.15, f_mp) - 0.12 * np.sin(psi))
-        res_mp = float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi * np.cos(psi)) / ma_mp))
+        res_mp = float(np.sum((c_sl * b + (w_sl - u_sl * b) * tan_phi * np.cos(psi)) / ma_mp)) + r_bolt_tot
         f_mp = res_mp / drv
         lam = float(np.clip(0.35 * (f_mp - f_j), -0.4, 0.6))
 
@@ -371,6 +395,7 @@ def evaluate_2d_manual_slip(
         "sf_janbu": round(float(np.clip(f_j, 0.10, 30.0)), 3),
         "sf_spencer": round(float(np.clip(f_sp, 0.10, 30.0)), 3),
         "sf_mp": round(float(np.clip(f_mp, 0.10, 30.0)), 3),
+        "bolt_lines": bolt_lines,
         "slices_df": slices_df,
     }
 
@@ -485,3 +510,54 @@ def run_manual_entry_exit_search(
 
     all_arcs.sort(key=lambda r: r["sf_bishop"])
     return {"best": best, "top_arcs": all_arcs[1:6]}
+
+
+def run_manual_probabilistic_mc(
+    best_res: dict,
+    surface_df: pd.DataFrame,
+    materials_df: pd.DataFrame,
+    layers_df: pd.DataFrame,
+    water_df: pd.DataFrame = None,
+    cov_c_pct: float = 20.0,
+    cov_phi_pct: float = 10.0,
+    n_sim: int = 300,
+    seed: int = 42,
+    **kwargs,
+) -> dict:
+    """Simulasi Monte Carlo pada bidang gelincir kritis 2D untuk menghitung PoF (%) dan Reliability Index."""
+    rng = np.random.default_rng(seed)
+    x_sl = best_res["x_slip"]
+    z_sl = best_res["z_slip"]
+    base_c = materials_df["c_kPa"].values.astype(float)
+    base_p = materials_df["phi_deg"].values.astype(float)
+    sd_c = np.maximum(0.5, base_c * (cov_c_pct / 100.0))
+    sd_p = np.maximum(0.3, base_p * (cov_phi_pct / 100.0))
+
+    fos_list = []
+    mat_tmp = materials_df.copy()
+    for _ in range(int(n_sim)):
+        mat_tmp["c_kPa"] = np.maximum(0.5, rng.normal(base_c, sd_c))
+        mat_tmp["phi_deg"] = np.clip(rng.normal(base_p, sd_p), 2.0, 65.0)
+        r_sim = evaluate_2d_manual_slip(
+            x_sl, z_sl, surface_df, mat_tmp, layers_df, water_df, n_slices=24, **kwargs
+        )
+        if r_sim is not None:
+            fos_list.append(r_sim["sf_bishop"])
+
+    arr = np.asarray(fos_list, dtype=float)
+    if len(arr) == 0:
+        return {"fos_samples": np.array([]), "fos_mean": 0.0, "fos_std": 0.0, "fos_p5": 0.0, "pof_pct": 100.0, "ri": 0.0}
+
+    f_mean = float(np.mean(arr))
+    f_std = float(np.std(arr))
+    f_p5 = float(np.percentile(arr, 5.0))
+    pof = float(100.0 * np.mean(arr < 1.0))
+    ri = (f_mean - 1.0) / f_std if f_std > 1e-4 else (10.0 if f_mean >= 1.0 else -10.0)
+    return {
+        "fos_samples": arr,
+        "fos_mean": round(f_mean, 3),
+        "fos_std": round(f_std, 3),
+        "fos_p5": round(f_p5, 3),
+        "pof_pct": round(pof, 1),
+        "ri": round(float(ri), 2),
+    }
