@@ -70,6 +70,21 @@ st.markdown(
     }
     .hero-21 h2 { margin: 0 0 4px 0; font-size: 1.45rem; color: #38bdf8; }
     .hero-21 p { margin: 0; font-size: 0.9rem; color: #cbd5e1; }
+    .stTabs [data-baseweb="tab-list"] {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .stTabs [data-baseweb="tab"] {
+        padding: 6px 12px;
+        border-radius: 8px;
+        background-color: rgba(30, 41, 59, 0.55);
+        border: 1px solid #334155;
+        font-size: 0.86rem;
+    }
+    .stTabs [aria-selected="true"] {
+        background-color: rgba(14, 116, 144, 0.45) !important;
+        border-color: #38bdf8 !important;
+    }
     </style>
     <div class="hero-21">
       <h2>⛰️ Modul 21 — Analisa Geoteknik Lereng Open Pit 2D &amp; 3D</h2>
@@ -312,11 +327,11 @@ k4.metric("Volume Potensi Longsor", f"{crit['volume_m3']:,.0f} m³")
 k5.metric("Tonase Potensi Longsor", f"{crit['tonnage_ton']:,.0f} ton")
 
 tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "🏔️ 1. Visualisasi 3D Lereng & Slip Kritis",
-    "📐 2. Auto Cross-Section 2D & Polar (0°–360°)",
-    "🔬 3. Desain Lereng & FEM 2D",
-    "📤 4. Ekspor Mesh & Laporan",
-    "🧭 5. Stereonet, Anisotropi & Hoek-Brown",
+    "🏔️ 1. 3D Pit & Slip",
+    "📐 2. Sayatan 2D & Polar",
+    "🔬 3. Desain Lereng & FEM",
+    "📤 4. Ekspor & Laporan",
+    "🧭 5. Stereonet & Hoek-Brown",
     "✏️ 6. Studio 2D Manual",
 ])
 
@@ -1150,7 +1165,7 @@ with tab6:
             k_2.metric("Bishop", f"{best_m2d['sf_bishop']:.3f}")
             k_3.metric("Janbu", f"{best_m2d['sf_janbu']:.3f}")
             k_4.metric("Spencer", f"{best_m2d['sf_spencer']:.3f}")
-            k_5.metric("Morgenstern-P", f"{best_m2d['sf_mp']:.3f}")
+            k_5.metric("M-Price", f"{best_m2d['sf_mp']:.3f}")
         else:
             st.warning("Belum ditemukan bidang gelincir valid pada rentang ini. Geser rentang Grid/Entry-Exit atau periksa koordinat Non-Circular.")
 
@@ -1197,7 +1212,7 @@ with tab6:
             fig_m2d.add_trace(go.Contour(
                 x=gr_res["xcs"], y=gr_res["zcs"], z=gr_res["fos_grid"],
                 colorscale="Jet_r", contours=dict(showlabels=True, labelfont=dict(size=10, color="white")),
-                colorbar=dict(title="FoS Grid", len=0.45, y=0.78), opacity=0.75, name="Kontur FoS",
+                colorbar=dict(title="FoS Grid", len=0.68, y=0.5, x=1.02), opacity=0.75, name="Kontur FoS",
             ))
 
         # Entry & Exit secondary arcs
@@ -1250,10 +1265,16 @@ with tab6:
             ))
 
         fig_m2d.update_layout(
-            height=520, template="plotly_dark",
+            height=560, template="plotly_dark",
             xaxis_title="Jarak X (m)", yaxis_title="Elevasi Z (m)",
             yaxis=dict(scaleanchor="x", scaleratio=1.0),
-            margin=dict(l=10, r=10, t=15, b=10),
+            legend=dict(
+                orientation="h",
+                yanchor="top", y=-0.18,
+                xanchor="left", x=0.0,
+                bgcolor="rgba(15, 23, 42, 0.75)",
+            ),
+            margin=dict(l=15, r=85, t=35, b=110),
         )
         st.plotly_chart(fig_m2d, use_container_width=True)
 
