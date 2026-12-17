@@ -433,6 +433,34 @@ def prepare_roi_model(
     v_surf_pts = np.column_stack([vgx.ravel(), vgy.ravel(), (vz_grid.ravel() - 1.5) * 2.0])
     _, v_surf_idx = bm_tree.query(v_surf_pts, k=1)
 
+    # Konsisten mapping Litologi -> integer ID untuk top surface & 4 dinding 3D Cutaway Block
+    all_liths = sorted(list(set(bm_clip["Litologi"].to_numpy(dtype=str).tolist())))
+    lith_to_id = {name: i for i, name in enumerate(all_liths)}
+
+    # Bangun 4 dinding samping + dasar 3D Cutaway Block Geologi (resolusi 45 x 14 per dinding)
+    nw_x, nw_z = 45, 14
+    cutaway_walls = []
+    # (nama, x_edge_arr, y_edge_arr, z_top_edge_arr)
+    wall_specs = [
+        ("South", v_xs[::max(1, vis_n // nw_x)], np.full(len(v_xs[::max(1, vis_n // nw_x)]), y0), vz_grid[0, ::max(1, vis_n // nw_x)]),
+        ("North", v_xs[::max(1, vis_n // nw_x)], np.full(len(v_xs[::max(1, vis_n // nw_x)]), y1), vz_grid[-1, ::max(1, vis_n // nw_x)]),
+        ("West", np.full(len(v_ys[::max(1, vis_n // nw_x)]), x0), v_ys[::max(1, vis_n // nw_x)], vz_grid[::max(1, vis_n // nw_x), 0]),
+        ("East", np.full(len(v_ys[::max(1, vis_n // nw_x)]), x1), v_ys[::max(1, vis_n // nw_x)], vz_grid[::max(1, vis_n // nw_x), -1]),
+    ]
+    z_bot_wall = min(z0, float(np.nanmin(vz_grid)) - 6.0)
+    for w_name, wx_1d, wy_1d, wz_top in wall_specs:
+        n_h = len(wx_1d)
+        wx_2d = np.repeat(wx_1d[None, :], nw_z, axis=0)
+        wy_2d = np.repeat(wy_1d[None, :], nw_z, axis=0)
+        wz_2d = np.zeros((nw_z, n_h), dtype=float)
+        for j in range(n_h):
+            wz_2d[:, j] = np.linspace(z_bot_wall, float(wz_top[j]), nw_z)
+        w_pts = np.column_stack([wx_2d.ravel(), wy_2d.ravel(), wz_2d.ravel() * 2.0])
+        _, w_idx = bm_tree.query(w_pts, k=1)
+        w_lith = bm_clip["Litologi"].to_numpy(dtype=str)[w_idx].reshape(wz_2d.shape)
+        w_lid = np.vectorize(lith_to_id.get)(w_lith).astype(float)
+        cutaway_walls.append({"name": w_name, "x": wx_2d, "y": wy_2d, "z": wz_2d, "lith": w_lith, "lid": w_lid})
+
     return {
         "xs": xs,
         "ys": ys,
@@ -452,6 +480,10 @@ def prepare_roi_model(
         "vis_z_dtm": vz_grid,
         "vis_lith": bm_clip["Litologi"].to_numpy(dtype=str)[v_surf_idx].reshape(vgx.shape),
         "vis_rmr": bm_clip["RMR"].values[v_surf_idx].reshape(vgx.shape),
+        "lith_list": all_liths,
+        "lith_to_id": lith_to_id,
+        "cutaway_walls": cutaway_walls,
+        "z_bot_wall": z_bot_wall,
     }
 
 
@@ -630,6 +662,14 @@ def _eval_3d_slip_surface(
     f_bishop = float(np.clip(f_bishop, 0.15, 30.0))
     f_janbu = float(np.clip(f_janbu, 0.15, 30.0))
 
+    # Hitung Base Normal Stress (MPa) pada setiap kolom aktif (gaya normal efektif / luas dasar)
+    m_final = np.maximum(0.20, cos_a + (sin_a * tan_phi) / max(0.15, f_bishop))
+    n_eff_kn = (w_eff - (c_area * sin_a) / max(0.15, f_bishop)) / m_final
+    base_area_m2 = area_xy * sec_beta
+    sigma_n_mpa = np.clip(n_eff_kn / (base_area_m2 * 1000.0), -0.15, 5.0)
+    base_normal_grid = np.full_like(z_dtm, np.nan, dtype=float)
+    base_normal_grid[active] = sigma_n_mpa
+
     # Cek apakah bidang gelincir menyentuh batas Solid ROI
     act_rows, act_cols = np.where(active)
     nx_g, ny_g = gx.shape[1], gx.shape[0]
@@ -650,6 +690,7 @@ def _eval_3d_slip_surface(
         "n_columns": n_act,
         "touches_roi": touches_roi,
         "z_slip": z_slip,
+        "base_normal_mpa": base_normal_grid,
         "active": active,
         "center": (float(xc), float(yc), float(zc)),
         "r_main": float(r_main),
@@ -1309,6 +1350,36 @@ def run_2d_fem_slope(roi: dict, sec_2d: dict, kh: float = 0.05, nx: int = 52, ny
         tau_allow = max(1.0, coh[el_i] * math.cos(phi_rad[el_i]) + max(0.0, s_mean) * math.sin(phi_rad[el_i]))
         stress_ratio[el_i] = min(2.0, tau_mob / tau_allow)
 
+    # Hitung batas kontak antar-litologi & Critical SRF (Shear Strength Reduction)
+    tri_lith_arr = bm["Litologi"].to_numpy(dtype=str)[e_idx]
+    lith_contacts = []
+    # Cek pasangan segitiga berdekatan yang punya litologi berbeda -> segmen garis batas kontak
+    # Setiap quad (ix, iy) punya 2 segitiga; cek batas vertikal & horizontal antar-quad
+    n_qy = ny - 1
+    for ix in range(nx - 1):
+        for iy in range(n_qy):
+            el_a = 2 * (ix * n_qy + iy)
+            if ix < nx - 2:
+                el_right = 2 * ((ix + 1) * n_qy + iy)
+                if tri_lith_arr[el_a] != tri_lith_arr[el_right]:
+                    p_top = pts[nid(ix + 1, iy + 1)]
+                    p_bot = pts[nid(ix + 1, iy)]
+                    lith_contacts.append((float(p_bot[0]), float(p_bot[1]), float(p_top[0]), float(p_top[1])))
+            if iy < n_qy - 1:
+                el_up = 2 * (ix * n_qy + (iy + 1))
+                if tri_lith_arr[el_a] != tri_lith_arr[el_up]:
+                    p_l = pts[nid(ix, iy + 1)]
+                    p_r = pts[nid(ix + 1, iy + 1)]
+                    lith_contacts.append((float(p_l[0]), float(p_l[1]), float(p_r[0]), float(p_r[1])))
+
+    # Critical SRF dari kondisi batas Mohr-Coulomb lokal pada zona lereng (persentil 90% stress ratio)
+    sr_pos = stress_ratio[stress_ratio > 0.05]
+    if len(sr_pos) > 10:
+        sr_90 = float(np.percentile(sr_pos, 90))
+        crit_srf = round(float(np.clip(1.0 / max(0.05, sr_90), 0.30, 15.0)), 2)
+    else:
+        crit_srf = round(float(sec_2d.get("sf_bishop_2d", 1.5)), 2)
+
     return {
         "pts": pts,
         "tris": tris,
@@ -1317,8 +1388,10 @@ def run_2d_fem_slope(roi: dict, sec_2d: dict, kh: float = 0.05, nx: int = 52, ny
         "u_tot_mm": u_tot_mm,
         "max_disp_mm": round(float(np.max(u_tot_mm)), 2),
         "stress_ratio": stress_ratio,
+        "critical_srf": crit_srf,
+        "lith_contacts": lith_contacts,
         "tri_centers": tri_centers,
-        "tri_lith": bm["Litologi"].to_numpy(dtype=str)[e_idx],
+        "tri_lith": tri_lith_arr,
         "tri_rmr": bm["RMR"].values[e_idx],
         "tri_c": coh,
         "tri_phi": np.degrees(phi_rad),
@@ -1880,15 +1953,21 @@ def _svg_fem_card(
                     f'{str(lname)[:14]} | RMR {rmr_m:.0f} | c={c_m:.0f}</text>'
                 )
 
+    contact_svg = ""
+    for x1c, z1c, x2c, z2c in fem_res.get("lith_contacts", []):
+        if max(x1c, x2c) < d0 or min(x1c, x2c) > d1:
+            continue
+        contact_svg += f'<line x1="{_sx(x1c):.1f}" y1="{_sy(z1c):.1f}" x2="{_sx(x2c):.1f}" y2="{_sy(z2c):.1f}" stroke="#4ade80" stroke-width="1.3" stroke-opacity="0.85"/>'
+
     dtm_line = " ".join(f"{_sx(d):.1f},{_sy(z):.1f}" for d, z in zip(d_grid, z_top))
+    srf_val = fem_res.get("critical_srf", sf_val)
 
     # Kotak legenda kiri bergaya publikasi
     leg = (
         f'<rect x="8" y="8" width="{leg_w}" height="{height-16}" fill="#ffffff" stroke="#334155" stroke-width="1"/>'
         f'<text x="16" y="24" font-size="10" font-weight="bold" fill="#0f172a">{title[:26]}</text>'
         f'<line x1="8" y1="31" x2="{8+leg_w}" y2="31" stroke="#cbd5e1"/>'
-        f'<text x="16" y="47" font-size="10" fill="#334155">Factor of Safety:</text>'
-        f'<text x="115" y="47" font-size="11" font-weight="bold" fill="#dc2626">{sf_val:.3f}</text>'
+        f'<text x="16" y="46" font-size="9.5" fill="#334155">FoS: <tspan font-weight="bold" fill="#dc2626">{sf_val:.2f}</tspan> | SRF: <tspan font-weight="bold" fill="#0284c7">{srf_val:.2f}</tspan></text>'
         f'<text x="16" y="66" font-size="9.5" font-weight="bold" fill="#0f172a">Stress Ratio (&tau;/&tau;max)</text>'
         f'<defs><linearGradient id="{grad_id}" x1="0" y1="1" x2="0" y2="0">'
         f'<stop offset="0%" stop-color="rgb(37,99,235)"/><stop offset="35%" stop-color="rgb(37,214,115)"/>'
@@ -1909,6 +1988,7 @@ def _svg_fem_card(
     plot_group = (
         f'<g clip-path="url(#cp_{grad_id})">'
         + "".join(tri_svgs)
+        + contact_svg
         + wt_svg
         + "".join(vec_svgs)
         + f'<polyline points="{dtm_line}" fill="none" stroke="#0f172a" stroke-width="2.2"/>'
