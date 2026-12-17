@@ -1317,7 +1317,7 @@ with tab6:
             fig_m2d.add_trace(go.Scatter(
                 x=np.concatenate([xs_poly, xs_poly[::-1]]),
                 y=np.concatenate([z_prev_top, z_bot_poly[::-1]]),
-                fill="toself", fillcolor=col_m, opacity=0.35,
+                fill="toself", fillcolor=col_m, opacity=0.75,
                 line=dict(color=col_m, width=1.2), name=f"Layer: {mname}",
             ))
             z_prev_top = z_bot_poly
