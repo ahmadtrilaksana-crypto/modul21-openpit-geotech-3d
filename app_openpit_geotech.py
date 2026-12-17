@@ -151,6 +151,7 @@ with st.sidebar.expander("💾 Simpan / Buka Project (.m21art)", expanded=False)
         k: st.session_state.get(k)
         for k in [
             "m2d_slip_mode", "m2d_kh", "m2d_tcd", "m2d_tcw", "m2d_ptl", "m2d_ptx",
+            "m2d_sur_kpa", "m2d_sur_x",
             "m2d_gxc", "m2d_gzc", "m2d_grr", "m2d_ee_en", "m2d_ee_ex",
             "m2d_sup_en", "m2d_sup_cap", "m2d_sup_sp", "m2d_sup_len", "m2d_sup_ang",
             "m2d_prob_en", "m2d_cov_c", "m2d_cov_phi", "m2d_nsim",
@@ -1222,7 +1223,7 @@ with tab6:
                 m2d["materials_df"] = mat_ed
                 m2d["layers_df"] = lay_ed
 
-            with st.expander("3. Air Tanah, Tension Crack, Point Load & Seismik", expanded=False):
+            with st.expander("3. Air Tanah, Tension Crack, Beban & Seismik", expanded=False):
                 wat_ed = st.data_editor(m2d["water_df"], num_rows="dynamic", use_container_width=True, key="m2d_wat_ed")
                 m2d["water_df"] = wat_ed.sort_values("X").reset_index(drop=True)
                 sx_all = m2d["surface_df"]["X"].values.astype(float)
@@ -1230,6 +1231,16 @@ with tab6:
                 kh_m = st.slider("Seismik kh (g):", 0.0, 0.30, 0.0, 0.02, key="m2d_kh")
                 tc_d = st.slider("Kedalaman Tension Crack (m):", 0.0, 10.0, 0.0, 0.5, key="m2d_tcd")
                 tc_w = st.slider("Isi Air Tension Crack (%):", 0.0, 100.0, 0.0, 10.0, key="m2d_tcw") if tc_d > 0 else 0.0
+                sur_kpa = st.slider("Beban Merata / Surcharge (kPa, Truk/Stockpile):", 0.0, 200.0, 0.0, 10.0, key="m2d_sur_kpa")
+                sur_x = (
+                    st.slider(
+                        "Rentang X Beban Merata (m):",
+                        x_lo_m, x_hi_m,
+                        (float(x_lo_m + 0.68 * (x_hi_m - x_lo_m)), float(x_lo_m + 0.92 * (x_hi_m - x_lo_m))),
+                        key="m2d_sur_x",
+                    )
+                    if sur_kpa > 0 else None
+                )
                 pt_load = st.slider("Point Load (kN/m):", 0.0, 300.0, 0.0, 10.0, key="m2d_ptl")
                 pt_x = st.slider("Posisi X Point Load (m):", x_lo_m, x_hi_m, float(0.75 * x_hi_m + 0.25 * x_lo_m), key="m2d_ptx") if pt_load > 0 else 0.0
 
@@ -1288,6 +1299,7 @@ with tab6:
 
             m2d_kw = dict(
                 kh=kh_m, tc_depth_m=tc_d, tc_water_pct=tc_w, pt_load_kn_m=pt_load, pt_load_x=pt_x,
+                surcharge_kpa=sur_kpa, surcharge_x_range=sur_x,
                 support_enabled=m2d_sup_en, bolt_cap_kn=m2d_sup_cap, bolt_spacing_m=m2d_sup_sp,
                 bolt_length_m=m2d_sup_len, bolt_angle_deg=m2d_sup_ang,
             )
@@ -1367,6 +1379,39 @@ with tab6:
                 fig_m2d.add_trace(go.Scatter(
                     x=wdf["X"], y=wdf["Z"], mode="lines",
                     line=dict(color="#38bdf8", width=2.2, dash="dashdot"), name="Muka Air Tanah",
+                ))
+
+            # Visualisasi Beban Merata (Surcharge) & Beban Titik (Point Load) di atas lereng
+            if sur_kpa > 0.0 and sur_x is not None:
+                xs_sur = np.linspace(float(sur_x[0]), float(sur_x[1]), 10)
+                zs_sur_base = np.interp(xs_sur, sx_p, sz_p)
+                h_bar = max(2.5, min(10.0, 0.05 * sur_kpa))
+                zs_sur_top = zs_sur_base + h_bar
+                fig_m2d.add_trace(go.Scatter(
+                    x=np.concatenate([xs_sur, xs_sur[::-1]]),
+                    y=np.concatenate([zs_sur_top, zs_sur_base[::-1]]),
+                    fill="toself", fillcolor="rgba(249,115,22,0.42)",
+                    line=dict(color="#f97316", width=2),
+                    name=f"Surcharge ({sur_kpa:.0f} kPa)",
+                ))
+                fig_m2d.add_trace(go.Scatter(
+                    x=[float(0.5 * (sur_x[0] + sur_x[1]))],
+                    y=[float(np.mean(zs_sur_top)) + 2.5],
+                    mode="text",
+                    text=[f"⬇ {sur_kpa:.0f} kPa"],
+                    textfont=dict(color="#fb923c", size=11),
+                    showlegend=False,
+                ))
+            if pt_load > 0.0:
+                z_pt_base = float(np.interp(pt_x, sx_p, sz_p))
+                fig_m2d.add_trace(go.Scatter(
+                    x=[pt_x, pt_x], y=[z_pt_base + 9.0, z_pt_base],
+                    mode="lines+markers+text",
+                    line=dict(color="#facc15", width=3),
+                    marker=dict(size=[4, 10], symbol=["circle", "triangle-down"], color="#facc15"),
+                    text=[f"⬇ {pt_load:.0f} kN/m", ""], textposition="top center",
+                    textfont=dict(color="#facc15", size=11),
+                    name=f"Point Load ({pt_load:.0f} kN/m)",
                 ))
 
             # Grid & Radius FoS Contours
