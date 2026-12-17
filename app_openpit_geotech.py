@@ -12,6 +12,11 @@ import plotly.graph_objects as go
 from scipy.interpolate import RegularGridInterpolator
 import streamlit as st
 
+import importlib
+import core.cloud_auth
+import core.auth_portal
+importlib.reload(core.cloud_auth)
+importlib.reload(core.auth_portal)
 from core.auth_portal import check_authentication, render_auth_sidebar
 from pit_geotech_sample import generate_demo_openpit_data, load_integrated_modul20_modul08_data
 from pit_slope_engine import (
