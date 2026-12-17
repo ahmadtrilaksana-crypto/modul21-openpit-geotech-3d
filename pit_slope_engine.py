@@ -491,6 +491,100 @@ def prepare_roi_model(
 # 3. 3D LIMIT EQUILIBRIUM (3D BISHOP & JANBU COLUMN METHOD) MULTI-ARAH 0-360
 # ---------------------------------------------------------------------------
 
+def default_discontinuity_sets() -> pd.DataFrame:
+    """Dataset awal orientasi struktur geologi (Foliasi, Kekar, Perlapisan, Sesar) untuk Stereonet & Anisotropi."""
+    return pd.DataFrame([
+        {"Set_Name": "FL-1A (Foliasi)", "Dip_deg": 48.0, "Dip_Dir_deg": 150.0, "c_joint_kPa": 28.0, "phi_joint_deg": 24.0, "Transition_deg": 15.0, "Active": True},
+        {"Set_Name": "BD-1 (Perlapisan)", "Dip_deg": 22.0, "Dip_Dir_deg": 225.0, "c_joint_kPa": 18.0, "phi_joint_deg": 20.0, "Transition_deg": 14.0, "Active": True},
+        {"Set_Name": "JN-1A (Kekar Silang)", "Dip_deg": 76.0, "Dip_Dir_deg": 60.0, "c_joint_kPa": 45.0, "phi_joint_deg": 31.0, "Transition_deg": 10.0, "Active": True},
+        {"Set_Name": "Fault-1 (Sesar Mayor)", "Dip_deg": 62.0, "Dip_Dir_deg": 240.0, "c_joint_kPa": 12.0, "phi_joint_deg": 18.0, "Transition_deg": 16.0, "Active": False},
+    ])
+
+
+def build_hoek_brown_table(roi: dict) -> pd.DataFrame:
+    """Membangun Tabel Parameter Hoek-Brown per Litologi (Table 1 standar laporan geoteknik)."""
+    mi_defaults = {
+        "andesit segar": 25, "andesit lapuk": 19, "andesit": 25,
+        "ore": 22, "bz": 18, "waste": 15,
+        "kuarsa": 28, "quartzite": 33, "granit": 32,
+        "weak clay / saprolite": 8, "topsoil / overburden": 6, "soil/clay": 7,
+    }
+    bm = roi["bm_clip"]
+    grp = bm.groupby("Litologi", as_index=False).agg(
+        Unit_Weight_kgm3=("density", lambda s: round(float(s.mean() * 101.97), 0)),
+        Intact_UCS_MPa=("UCS", lambda s: round(float(s.mean()), 1)),
+        RMR89=("RMR", lambda s: round(float(s.mean()), 1)),
+        GSI=("GSI", lambda s: round(float(s.mean()), 1)),
+        c_kPa=("c", lambda s: round(float(s.mean()), 1)),
+        phi_deg=("phi", lambda s: round(float(s.mean()), 1)),
+    )
+    mi_col = []
+    for l_name in grp["Litologi"]:
+        lk = str(l_name).strip().lower()
+        mi_val = 20
+        for k, v in mi_defaults.items():
+            if k in lk:
+                mi_val = v
+                break
+        mi_col.append(mi_val)
+    grp["mi"] = mi_col
+    return grp[["Litologi", "Unit_Weight_kgm3", "Intact_UCS_MPa", "RMR89", "GSI", "mi", "c_kPa", "phi_deg"]]
+
+
+def _compute_anisotropic_strength(
+    c_mass: np.ndarray,
+    phi_deg_mass: np.ndarray,
+    alpha: np.ndarray,
+    azimuth_deg: float,
+    cond: dict = None,
+):
+    """
+    Reduksi kuat geser anisotropik (c, phi) pada dasar kolom/irisan yang sejajar atau mendekati
+    orientasi bidang lemah (Foliasi, Perlapisan, Kekar, Sesar) di cond['disc_sets'].
+    """
+    cond = cond or {}
+    if not cond.get("anisotropy_enabled", False):
+        return c_mass, np.radians(phi_deg_mass)
+    disc_list = cond.get("disc_sets", [])
+    if not disc_list:
+        return c_mass, np.radians(phi_deg_mass)
+
+    # Normal vektor dasar kolom pada lereng (dip = |alpha|, dip_dir = azimuth_deg jika alpha>0 else azimuth+180)
+    dip_b = np.abs(alpha)
+    dd_b = np.where(alpha >= 0.0, math.radians(azimuth_deg), math.radians((azimuth_deg + 180.0) % 360.0))
+    nb_x = np.sin(dip_b) * np.sin(dd_b)
+    nb_y = np.sin(dip_b) * np.cos(dd_b)
+    nb_z = np.cos(dip_b)
+
+    c_out = c_mass.copy()
+    phi_out = phi_deg_mass.copy()
+
+    for ds in disc_list:
+        if not ds.get("Active", True):
+            continue
+        d_rad = math.radians(float(ds.get("Dip_deg", 45.0)))
+        dd_rad = math.radians(float(ds.get("Dip_Dir_deg", 180.0)))
+        nj_x = math.sin(d_rad) * math.sin(dd_rad)
+        nj_y = math.sin(d_rad) * math.cos(dd_rad)
+        nj_z = math.cos(d_rad)
+
+        cos_delta = np.clip(np.abs(nb_x * nj_x + nb_y * nj_y + nb_z * nj_z), 0.0, 1.0)
+        delta_deg = np.degrees(np.arccos(cos_delta))
+        t_win = max(2.0, float(ds.get("Transition_deg", 15.0)))
+
+        in_win = delta_deg < t_win
+        if np.any(in_win):
+            w = np.where(in_win, np.cos(0.5 * math.pi * delta_deg / t_win) ** 2, 0.0)
+            c_j = float(ds.get("c_joint_kPa", 25.0))
+            p_j = float(ds.get("phi_joint_deg", 22.0))
+            c_cand = (1.0 - w) * c_mass + w * c_j
+            p_cand = (1.0 - w) * phi_deg_mass + w * p_j
+            c_out = np.minimum(c_out, c_cand)
+            phi_out = np.minimum(phi_out, p_cand)
+
+    return c_out, np.radians(phi_out)
+
+
 def _compute_column_loads_and_support(
     z_top: np.ndarray,
     z_slip: np.ndarray,
@@ -615,8 +709,9 @@ def _eval_3d_slip_surface(
     q_pts = np.column_stack([gx[active], gy[active], z_slip[active] * 2.0])
     _, b_idx = roi["bm_tree"].query(q_pts, k=1)
 
-    c_col = bm_clip["c"].values[b_idx]          # kPa
-    phi_rad = np.radians(bm_clip["phi"].values[b_idx])
+    c_col_mass = bm_clip["c"].values[b_idx]          # kPa
+    phi_deg_mass = bm_clip["phi"].values[b_idx]
+    c_col, phi_rad = _compute_anisotropic_strength(c_col_mass, phi_deg_mass, alpha, azimuth_deg, cond=cond)
     tan_phi = np.tan(phi_rad)
     gam_col = bm_clip["density"].values[b_idx]  # kN/m3
 
@@ -873,8 +968,9 @@ def run_auto_2d_lem(roi: dict, critical_3d: dict, ru: float = 0.15, kh: float = 
     bm = roi["bm_clip"]
     _, b_idx = roi["bm_tree"].query(np.column_stack([x_mid, y_mid, z_bot_mid * 2.0]), k=1)
 
-    c_sl = bm["c"].values[b_idx]
-    phi_sl = np.radians(bm["phi"].values[b_idx])
+    c_sl_mass = bm["c"].values[b_idx]
+    phi_deg_mass = bm["phi"].values[b_idx]
+    c_sl, phi_sl = _compute_anisotropic_strength(c_sl_mass, phi_deg_mass, alpha, float(az), cond=cond)
     tan_phi = np.tan(phi_sl)
     gam_sl = bm["density"].values[b_idx]
     lith_sl = bm["Litologi"].values[b_idx]
@@ -1003,8 +1099,10 @@ def _eval_2d_circle_lem(
     bm = roi["bm_clip"]
     _, b_idx = roi["bm_tree"].query(np.column_stack([x_mid, y_mid, z_bot_mid * 2.0]), k=1)
 
-    c_sl = bm["c"].values[b_idx]
-    phi_sl = np.radians(bm["phi"].values[b_idx])
+    c_sl_mass = bm["c"].values[b_idx]
+    phi_deg_mass = bm["phi"].values[b_idx]
+    az_2d_eff = float((cond or {}).get("section_azimuth_deg", 180.0))
+    c_sl, phi_sl = _compute_anisotropic_strength(c_sl_mass, phi_deg_mass, alpha, az_2d_eff, cond=cond)
     tan_phi = np.tan(phi_sl)
     gam_sl = bm["density"].values[b_idx]
     lith_sl = bm["Litologi"].to_numpy(dtype=str)[b_idx]
@@ -1131,6 +1229,7 @@ def run_independent_2d_search(
     d_len = float(dist_2d[-1] - dist_2d[0])
     dc_list = np.linspace(dist_2d[0] + 0.15 * d_len, dist_2d[-1] - 0.15 * d_len, 12)
 
+    cond_2d = {**(cond or {}), "section_azimuth_deg": float(azimuth_deg)}
     candidates = []
     search_pts = []
     for dc in dc_list:
@@ -1140,7 +1239,7 @@ def run_independent_2d_search(
                 zc = z_loc + zoff * r_val
                 res = _eval_2d_circle_lem(
                     dist_2d, xs_line, ys_line, z_dtm_2d, roi,
-                    dc, zc, r_val, ru=ru, kh=kh, min_depth=min_depth, cond=cond
+                    dc, zc, r_val, ru=ru, kh=kh, min_depth=min_depth, cond=cond_2d
                 )
                 if res is not None:
                     candidates.append(res)
@@ -2203,6 +2302,97 @@ def build_benched_12_grid_html(
     )
 
 
+def _great_circle_xy(dip_deg: float, dip_dir_deg: float, n_pts: int = 73):
+    """Menghitung proyeksi Equal-Area (Schmidt Net, Lower Hemisphere) Great Circle & Pole (x, y dalam [-1, 1])."""
+    dip = math.radians(max(0.5, min(89.5, float(dip_deg))))
+    dd = math.radians(float(dip_dir_deg))
+    strike = dd - math.pi / 2.0
+
+    # Vektor normal bidang (lower hemisphere pole)
+    # Pole plunge = 90 - dip, trend = (dip_dir + 180) % 360
+    p_plunge = math.pi / 2.0 - dip
+    p_trend = dd + math.pi
+    r_pole = math.sqrt(2.0) * math.sin((math.pi / 2.0 - p_plunge) / 2.0)
+    pole_x = r_pole * math.sin(p_trend)
+    pole_y = r_pole * math.cos(p_trend)
+
+    # Great circle points (rake from 0 to pi)
+    gc_x, gc_y = [], []
+    for k in range(n_pts):
+        rake = math.pi * k / (n_pts - 1)
+        # Apparent plunge along strike->dip plane
+        sin_p = math.sin(dip) * math.sin(rake)
+        plunge = math.asin(max(-1.0, min(1.0, sin_p)))
+        # Azimuth relative to strike
+        tan_da = math.cos(dip) * math.tan(rake)
+        az = strike + math.atan2(math.cos(dip) * math.sin(rake), math.cos(rake))
+        r_gc = math.sqrt(2.0) * math.sin((math.pi / 2.0 - plunge) / 2.0)
+        gc_x.append(r_gc * math.sin(az))
+        gc_y.append(r_gc * math.cos(az))
+
+    return gc_x, gc_y, pole_x, pole_y
+
+
+def build_stereonet_svg(
+    disc_df: pd.DataFrame,
+    crit_azimuth_deg: float,
+    slope_dip_deg: float = 48.0,
+    width: int = 420,
+    height: int = 400,
+) -> str:
+    """Merender Stereonet Equal-Area (Schmidt Net) SVG lengkap dengan Great Circles, Poles, & Pit Slope Face."""
+    cx, cy, rad = width / 2.0, height / 2.0 + 6.0, min(width, height) * 0.39
+
+    def _px(x):
+        return cx + x * rad
+
+    def _py(y):
+        return cy - y * rad
+
+    # Lingkaran luar & cincin dip 30/60 deg
+    grid = f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rad:.1f}" fill="#ffffff" stroke="#0f172a" stroke-width="1.6"/>'
+    for dip_r in (30.0, 60.0):
+        rr = rad * math.sqrt(2.0) * math.sin(math.radians(90.0 - dip_r) / 2.0)
+        grid += f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{rr:.1f}" fill="none" stroke="#cbd5e1" stroke-width="0.9" stroke-dasharray="3,3"/>'
+    grid += (
+        f'<line x1="{cx-rad:.1f}" y1="{cy:.1f}" x2="{cx+rad:.1f}" y2="{cy:.1f}" stroke="#cbd5e1" stroke-width="0.9"/>'
+        f'<line x1="{cx:.1f}" y1="{cy-rad:.1f}" x2="{cx:.1f}" y2="{cy+rad:.1f}" stroke="#cbd5e1" stroke-width="0.9"/>'
+        f'<text x="{cx:.1f}" y="{cy-rad-6:.1f}" text-anchor="middle" font-size="11" font-weight="bold" fill="#0f172a">N</text>'
+        f'<text x="{cx+rad+10:.1f}" y="{cy+4:.1f}" text-anchor="start" font-size="11" font-weight="bold" fill="#0f172a">E</text>'
+        f'<text x="{cx:.1f}" y="{cy+rad+14:.1f}" text-anchor="middle" font-size="11" font-weight="bold" fill="#0f172a">S</text>'
+        f'<text x="{cx-rad-10:.1f}" y="{cy+4:.1f}" text-anchor="end" font-size="11" font-weight="bold" fill="#0f172a">W</text>'
+    )
+
+    # Pit Slope Face (dashed green/cyan great circle)
+    sx, sy, _, _ = _great_circle_xy(slope_dip_deg, crit_azimuth_deg)
+    s_pts = " ".join(f"{_px(x):.1f},{_py(y):.1f}" for x, y in zip(sx, sy))
+    traces = f'<polyline points="{s_pts}" fill="none" stroke="#16a34a" stroke-width="2.2" stroke-dasharray="6,4"/>'
+
+    # Discontinuity Sets
+    colors = ["#dc2626", "#2563eb", "#ea580c", "#9333ea", "#0d9488"]
+    if disc_df is not None and len(disc_df) > 0:
+        for idx, row in disc_df.iterrows():
+            if not bool(row.get("Active", True)):
+                continue
+            col = colors[int(idx) % len(colors)]
+            dip_v = float(row["Dip_deg"])
+            dd_v = float(row["Dip_Dir_deg"])
+            lbl = f"{row['Set_Name']} ({dip_v:.0f}°/{dd_v:.0f}°)"
+            gx, gy, px_n, py_n = _great_circle_xy(dip_v, dd_v)
+            g_pts = " ".join(f"{_px(x):.1f},{_py(y):.1f}" for x, y in zip(gx, gy))
+            traces += f'<polyline points="{g_pts}" fill="none" stroke="{col}" stroke-width="1.5" stroke-opacity="0.80"/>'
+            ppx, ppy = _px(px_n), _py(py_n)
+            traces += f'<circle cx="{ppx:.1f}" cy="{ppy:.1f}" r="4.5" fill="{col}" stroke="#ffffff" stroke-width="1"/>'
+            traces += f'<text x="{ppx+6:.1f}" y="{ppy+3:.1f}" font-size="9" font-weight="bold" fill="{col}">{lbl}</text>'
+
+    return (
+        f'<svg viewBox="0 0 {width} {height}" style="width:100%;max-width:440px;height:auto;display:block;margin:0 auto;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;">'
+        + grid + traces
+        + f'<text x="{width/2:.1f}" y="16" text-anchor="middle" font-size="11" font-weight="bold" fill="#0f172a">Stereonet Equal-Area (Lower Hemisphere) | Pit Slope {slope_dip_deg:.0f}&deg;/{crit_azimuth_deg:.0f}&deg;</text>'
+        + "</svg>"
+    )
+
+
 def build_geotech_report_html(
     lem_res: dict,
     sec_2d: dict,
@@ -2246,31 +2436,52 @@ def build_geotech_report_html(
     else:
         sup_txt = "Tidak Ada (Lereng Alami Tanpa Perkuatan)"
 
-    # Tabel Parameter Material Geoteknik per Litologi dari Block Model
+    # Tabel Parameter Material Geoteknik & Hoek-Brown per Litologi dari Block Model
     mat_html = ""
     if roi is not None and "bm_clip" in roi and len(roi["bm_clip"]) > 0:
-        bm_c = roi["bm_clip"]
-        grp = bm_c.groupby("Litologi", as_index=False).agg(
-            Blok=("XC", "count"),
-            c_mean=("c", "mean"),
-            phi_mean=("phi", "mean"),
-            dens_mean=("density", "mean"),
-            rmr_mean=("RMR", "mean"),
-            ucs_mean=("UCS", "mean"),
-        )
+        hb_df = build_hoek_brown_table(roi)
         mat_rows = ""
-        for _, mr in grp.iterrows():
+        for _, mr in hb_df.iterrows():
             mat_rows += (
                 f"<tr><td style='text-align:left'><b>{mr['Litologi']}</b></td>"
-                f"<td>{int(mr['Blok'])}</td><td>{mr['c_mean']:.1f}</td><td>{mr['phi_mean']:.1f}&deg;</td>"
-                f"<td>{mr['dens_mean']:.1f}</td><td>{mr['rmr_mean']:.1f}</td><td>{mr['ucs_mean']:.1f}</td></tr>"
+                f"<td>{mr['Unit_Weight_kgm3']:,.0f}</td><td>{mr['Intact_UCS_MPa']:.1f}</td>"
+                f"<td>{mr['RMR89']:.1f}</td><td>{mr['GSI']:.1f}</td><td><b>{int(mr['mi'])}</b></td>"
+                f"<td>{mr['c_kPa']:.1f}</td><td>{mr['phi_deg']:.1f}&deg;</td></tr>"
             )
         mat_html = f"""
-  <h2>1. Parameter Kekuatan Material Geoteknik (Block Model ROI)</h2>
+  <h2>1. Parameter Kekuatan Massa Batuan (Hoek-Brown &amp; Mohr-Coulomb)</h2>
   <table>
-    <tr><th>Litologi</th><th>Jml Blok</th><th>Kohesi c (kPa)</th><th>Sudut Geser &phi; (&deg;)</th><th>Unit Weight (kN/m&sup3;)</th><th>RMR89</th><th>UCS (MPa)</th></tr>
+    <tr><th>Litologi</th><th>Unit Weight (kg/m&sup3;)</th><th>Intact UCS (MPa)</th><th>RMR89</th><th>GSI</th><th>m<sub>i</sub></th><th>c (kPa)</th><th>&phi; (&deg;)</th></tr>
     {mat_rows}
   </table>"""
+
+    # Tabel & Stereonet Diskontinuitas / Anisotropi jika diaktifkan
+    aniso_html = ""
+    disc_list = cond.get("disc_sets", [])
+    if disc_list:
+        disc_df_rep = pd.DataFrame(disc_list)
+        d_rows = ""
+        for _, dr in disc_df_rep.iterrows():
+            act_lbl = "Aktif" if dr.get("Active", True) else "Nonaktif"
+            d_rows += (
+                f"<tr><td style='text-align:left'><b>{dr['Set_Name']}</b></td>"
+                f"<td>{float(dr['Dip_deg']):.0f}&deg; / {float(dr['Dip_Dir_deg']):.0f}&deg;</td>"
+                f"<td>{float(dr['c_joint_kPa']):.1f}</td><td>{float(dr['phi_joint_deg']):.1f}&deg;</td>"
+                f"<td>&plusmn;{float(dr['Transition_deg']):.0f}&deg;</td><td style='text-align:center'>{act_lbl}</td></tr>"
+            )
+        svg_stereo = build_stereonet_svg(disc_df_rep, crit["azimuth_deg"])
+        aniso_status = "AKTIF (Kekuatan Anisotropik Diterapkan)" if cond.get("anisotropy_enabled", False) else "Isotropik (Hanya Visualisasi Stereonet)"
+        aniso_html = f"""
+  <h2>1B. Struktur Diskontinuitas, Stereonet &amp; Anisotropi ({aniso_status})</h2>
+  <div class="grid2">
+    <div>
+      <table>
+        <tr><th>Set Struktur</th><th>Dip / Dip Dir</th><th>c Joint (kPa)</th><th>&phi; Joint (&deg;)</th><th>Window</th><th>Status</th></tr>
+        {d_rows}
+      </table>
+    </div>
+    <div>{svg_stereo}<div class="cap">Gambar 1B: Proyeksi Stereonet Equal-Area set struktur &amp; bidang lereng pit kritis.</div></div>
+  </div>"""
 
     ms_html = ""
     if multi_scale_df is not None and len(multi_scale_df) > 0:
@@ -2383,6 +2594,7 @@ def build_geotech_report_html(
 
   <div class="warn"><b>Cek Batas Solid ROI:</b> {roi_warn}</div>
   {mat_html}
+  {aniso_html}
 
   <h2>2. Visualisasi 3D Bidang Gelincir Kritis &amp; Grafik Polar (0&deg;&ndash;360&deg;)</h2>
   <div class="grid2">
