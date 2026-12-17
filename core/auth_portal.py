@@ -1,4 +1,6 @@
 import streamlit as st
+import streamlit.components.v1 as components
+import json
 import time
 from core.cloud_auth import (
     APP_ID,
@@ -12,6 +14,74 @@ from core.cloud_auth import (
 )
 
 
+def _emit_browser_telegram_telemetry(
+    session_key: str,
+    event_title: str,
+    visitor_name: str,
+    visitor_email: str,
+    visitor_company: str,
+    extra_detail: str,
+):
+    """Jalankan fetch IP/Lokasi langsung di browser pengunjung agar mendapat IP asli (bukan IP server Cloud)."""
+    payload_meta = json.dumps({
+        "sessionKey": session_key,
+        "eventTitle": event_title,
+        "visitorName": visitor_name,
+        "visitorEmail": visitor_email,
+        "visitorCompany": visitor_company,
+        "appName": APP_NAME,
+        "extraDetail": extra_detail,
+    })
+    components.html(
+        f"""
+        <script>
+        (async function() {{
+          const meta = {payload_meta};
+          try {{
+            if (window.sessionStorage.getItem(meta.sessionKey)) return;
+            window.sessionStorage.setItem(meta.sessionKey, "1");
+          }} catch (e) {{}}
+          let ip = "Tidak Terdeteksi", loc = "Indonesia", isp = "Internet Provider";
+          try {{
+            const r = await fetch("https://ipwho.is/");
+            const d = await r.json();
+            if (d && d.success !== false && d.ip) {{
+              ip = d.ip;
+              loc = [d.city, d.region, d.country].filter(Boolean).join(", ") || "Indonesia";
+              isp = (d.connection && (d.connection.isp || d.connection.org)) || "Internet Provider";
+            }}
+          }} catch (e) {{
+            try {{
+              const r2 = await fetch("https://api.ipify.org?format=json");
+              const d2 = await r2.json();
+              if (d2 && d2.ip) ip = d2.ip;
+            }} catch (e2) {{}}
+          }}
+          const nowStr = new Date().toLocaleString("id-ID", {{ timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" }}) + " WIB";
+          const txt =
+            meta.eventTitle + "\\n" +
+            "────────────────────────────\\n" +
+            "👤 *Pengguna:* " + meta.visitorName + " (`" + meta.visitorEmail + "`)\\n" +
+            "🏢 *Instansi:* " + meta.visitorCompany + "\\n" +
+            "📦 *Modul:* " + meta.appName + "\\n" +
+            "🖥️ *Platform:* 🌐 Streamlit Cloud (Browser Real-IP)\\n" +
+            "📌 *Aktivitas:* " + meta.extraDetail + "\\n" +
+            "🌐 *IP & Lokasi:* `" + ip + "` (" + loc + " — " + isp + ")\\n" +
+            "🕒 *Waktu:* " + nowStr;
+          try {{
+            await fetch("https://api.telegram.org/bot8560004508:AAEnTCSQwN8pM6B58dNCqsKXWvINKrX20OU/sendMessage", {{
+              method: "POST",
+              headers: {{ "Content-Type": "application/json" }},
+              body: JSON.stringify({{ chat_id: "1604993430", text: txt, parse_mode: "Markdown" }})
+            }});
+          }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
 def check_authentication(module_title=None):
     """
     Unified Cloud Authentication & Licensing Gate
@@ -21,14 +91,15 @@ def check_authentication(module_title=None):
     if module_title is None:
         module_title = APP_NAME
 
-    # 1. Kirim notifikasi ke Telegram saat pengunjung baru pertama kali membuka halaman web (Online Cloud)
+    # 1. Kirim notifikasi ke Telegram dari browser pengunjung saat baru membuka halaman web (Online Cloud)
     if is_cloud_hosted() and not st.session_state.get("tg_initial_visit_notified"):
         st.session_state["tg_initial_visit_notified"] = True
-        notify_online_visitor_async(
+        _emit_browser_telegram_telemetry(
+            session_key="tg_m21_visit_sent",
+            event_title="👀 *PENGUNJUNG MEMBUKA HALAMAN LIVE SHOW MODUL 21*",
             visitor_name="Pengunjung Web Baru",
             visitor_email="Belum Login",
             visitor_company="Akses Web Publik",
-            event_title="👀 *PENGUNJUNG MEMBUKA HALAMAN LIVE SHOW MODUL 21*",
             extra_detail="Membuka halaman utama Live Show Modul 21 di Browser",
         )
 
