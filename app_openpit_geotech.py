@@ -34,6 +34,9 @@ from pit_slope_engine import (
     export_slip_obj,
     export_slip_dxf,
     build_geotech_report_html,
+    default_discontinuity_sets,
+    build_hoek_brown_table,
+    build_stereonet_svg,
 )
 
 st.set_page_config(
@@ -212,6 +215,16 @@ if support_enabled:
     bolt_length_m = st.sidebar.slider("Panjang Baut (m):", 4.0, 25.0, 12.0, 1.0)
     bolt_angle_deg = st.sidebar.slider("Sudut Pasang Baut (°):", 0.0, 45.0, 15.0, 5.0)
 
+st.sidebar.header("🧭 5. Struktur Geologi & Anisotropi")
+if "disc_sets_df" not in st.session_state:
+    st.session_state["disc_sets_df"] = default_discontinuity_sets()
+anisotropy_enabled = st.sidebar.checkbox(
+    "Aktifkan Kekuatan Anisotropik (Bidang Lemah)",
+    value=False,
+    help="Menurunkan c & phi searah bidang perlapisan/foliasi/sesar dari Tab 5.",
+)
+disc_sets_records = st.session_state["disc_sets_df"].to_dict(orient="records")
+
 cond_dict = {
     "gw_mode": gw_mode,
     "ru": ru_val,
@@ -224,6 +237,8 @@ cond_dict = {
     "bolt_spacing_m": bolt_spacing_m,
     "bolt_length_m": bolt_length_m,
     "bolt_angle_deg": bolt_angle_deg,
+    "anisotropy_enabled": anisotropy_enabled,
+    "disc_sets": disc_sets_records,
 }
 
 
@@ -288,11 +303,12 @@ k3.metric("Azimuth Longsor Kritis", f"{crit['azimuth_deg']:.0f}°")
 k4.metric("Volume Potensi Longsor", f"{crit['volume_m3']:,.0f} m³")
 k5.metric("Tonase Potensi Longsor", f"{crit['tonnage_ton']:,.0f} ton")
 
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "🏔️ 1. Visualisasi 3D Lereng & Slip Kritis",
     "📐 2. Auto Cross-Section 2D & Polar (0°–360°)",
-    "🔬 3. Prototipe FEM 2D (Deformasi & Tegangan)",
-    "📤 4. Ekspor Mesh (.OBJ/.DXF), CSV & Laporan",
+    "🔬 3. Desain Lereng & FEM 2D",
+    "📤 4. Ekspor Mesh & Laporan",
+    "🧭 5. Stereonet, Anisotropi & Hoek-Brown",
 ])
 
 # ---------------------------------------------------------------------------
@@ -974,3 +990,41 @@ with tab4:
 
     with st.expander("👁️ Preview Laporan Teknis Bergambar (3D Isometric + 2D + Polar + Sensitivitas)", expanded=True):
         st.components.v1.html(report_html_str, height=780, scrolling=True)
+
+# ---------------------------------------------------------------------------
+# TAB 5: STEREONET, ANISOTROPI & TABEL HOEK-BROWN
+# ---------------------------------------------------------------------------
+with tab5:
+    st.subheader("Struktur Diskontinuitas, Stereonet (Schmidt Net) & Parameter Hoek-Brown")
+    if anisotropy_enabled:
+        st.success("⚡ **Kekuatan Anisotropik AKTIF:** Bidang gelincir 3D & 2D yang sejajar dengan set struktur aktif otomatis mengalami reduksi kuat geser menuju `c_joint` & `phi_joint`.")
+    else:
+        st.info("ℹ️ Kekuatan Anisotropik sedang **Nonaktif** (mode Isotropik). Centang **Aktifkan Kekuatan Anisotropik** di sidebar bagian 5 untuk menguji pengaruh foliasi/sesar terhadap SF.")
+
+    c_st1, c_st2 = st.columns([1.25, 1.0])
+    with c_st1:
+        st.markdown("**1. Editor Set Diskontinuitas & Kuat Geser Anisotropik (`Table 2`):**")
+        edited_disc = st.data_editor(
+            st.session_state["disc_sets_df"],
+            num_rows="dynamic",
+            use_container_width=True,
+            key="disc_editor_main",
+        )
+        if not edited_disc.equals(st.session_state["disc_sets_df"]):
+            st.session_state["disc_sets_df"] = edited_disc.copy()
+            st.rerun()
+
+        st.markdown("**2. Tabel Parameter Kekuatan Massa Batuan Hoek-Brown (`Table 1`):**")
+        hb_tbl = build_hoek_brown_table(roi_m)
+        st.dataframe(hb_tbl, use_container_width=True)
+
+    with c_st2:
+        st.markdown("**3. Proyeksi Stereonet Equal-Area (`Figure 2`):**")
+        slope_dip_ref = float(locals().get("ov_ang", 48.0) or 48.0)
+        stereo_svg = build_stereonet_svg(
+            st.session_state["disc_sets_df"],
+            crit_azimuth_deg=float(crit["azimuth_deg"]),
+            slope_dip_deg=slope_dip_ref,
+        )
+        st.components.v1.html(f'<div style="background:#fff;padding:8px;border-radius:8px;">{stereo_svg}</div>', height=435)
+        st.caption("Garis putus-putus hijau = bidang lereng pit kritis; kurva & titik berwarna = Great Circle & Pole tiap set struktur aktif.")
