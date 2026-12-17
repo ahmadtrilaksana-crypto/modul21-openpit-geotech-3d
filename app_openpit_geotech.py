@@ -45,6 +45,7 @@ from manual_2d_engine import (
     evaluate_2d_manual_slip,
     run_manual_grid_radius_search,
     run_manual_entry_exit_search,
+    run_manual_probabilistic_mc,
 )
 from project_io import serialize_m21art, deserialize_m21art
 
@@ -151,6 +152,8 @@ with st.sidebar.expander("💾 Simpan / Buka Project (.m21art)", expanded=False)
         for k in [
             "m2d_slip_mode", "m2d_kh", "m2d_tcd", "m2d_tcw", "m2d_ptl", "m2d_ptx",
             "m2d_gxc", "m2d_gzc", "m2d_grr", "m2d_ee_en", "m2d_ee_ex",
+            "m2d_sup_en", "m2d_sup_cap", "m2d_sup_sp", "m2d_sup_len", "m2d_sup_ang",
+            "m2d_prob_en", "m2d_cov_c", "m2d_cov_phi", "m2d_nsim",
         ]
         if k in st.session_state
     }
@@ -1253,6 +1256,23 @@ with tab6:
                     bg_z1 = c_bg2.number_input("Bg Zmax", value=float(bg_c["z1"]), key="m2d_bg_z1")
                     st.session_state["m21_bg_cache"].update({"x0": bg_x0, "x1": bg_x1, "z0": bg_z0, "z1": bg_z1})
 
+            with st.expander("5. Ground Support (Rock Bolt / Anchor)", expanded=False):
+                m2d_sup_en = st.checkbox("Aktifkan Ground Support (Rock Bolt / Soil Nail)", value=False, key="m2d_sup_en")
+                m2d_sup_cap, m2d_sup_sp, m2d_sup_len, m2d_sup_ang = 150.0, 2.5, 12.0, 15.0
+                if m2d_sup_en:
+                    m2d_sup_cap = st.slider("Kapasitas Tarik Baut (kN):", 50.0, 400.0, 150.0, 25.0, key="m2d_sup_cap")
+                    m2d_sup_sp = st.slider("Spasi Baut (m):", 1.0, 5.0, 2.5, 0.5, key="m2d_sup_sp")
+                    m2d_sup_len = st.slider("Panjang Baut (m):", 4.0, 25.0, 12.0, 1.0, key="m2d_sup_len")
+                    m2d_sup_ang = st.slider("Sudut Pasang Baut (°):", 0.0, 45.0, 15.0, 5.0, key="m2d_sup_ang")
+
+            with st.expander("6. Analisis Probabilistik (Monte Carlo PoF)", expanded=False):
+                m2d_prob_en = st.checkbox("Hitung Probability of Failure (PoF %)", value=False, key="m2d_prob_en")
+                m2d_cov_c, m2d_cov_phi, m2d_nsim = 20.0, 10.0, 300
+                if m2d_prob_en:
+                    m2d_cov_c = st.slider("Variasi Kohesi CoV c (%):", 5.0, 40.0, 20.0, 5.0, key="m2d_cov_c")
+                    m2d_cov_phi = st.slider("Variasi Sudut Geser CoV phi (%):", 2.0, 25.0, 10.0, 2.0, key="m2d_cov_phi")
+                    m2d_nsim = st.select_slider("Jumlah Simulasi Monte Carlo:", options=[150, 300, 500, 1000], value=300, key="m2d_nsim")
+
             slip_mode_2d = st.radio(
                 "Metode Penentuan Bidang Gelincir:",
                 ["Grid & Radius (+ Kontur FoS)", "Entry & Exit", "Non-Circular / Block Slip (Manual)"],
@@ -1266,7 +1286,11 @@ with tab6:
             span_x_m = max(10.0, x_hi - x_lo)
             span_z_m = max(5.0, z_hi - z_lo)
 
-            m2d_kw = dict(kh=kh_m, tc_depth_m=tc_d, tc_water_pct=tc_w, pt_load_kn_m=pt_load, pt_load_x=pt_x)
+            m2d_kw = dict(
+                kh=kh_m, tc_depth_m=tc_d, tc_water_pct=tc_w, pt_load_kn_m=pt_load, pt_load_x=pt_x,
+                support_enabled=m2d_sup_en, bolt_cap_kn=m2d_sup_cap, bolt_spacing_m=m2d_sup_sp,
+                bolt_length_m=m2d_sup_len, bolt_angle_deg=m2d_sup_ang,
+            )
 
             gr_res, ee_res, best_m2d = None, None, None
             if slip_mode_2d.startswith("Grid"):
@@ -1391,6 +1415,16 @@ with tab6:
                         text=[f"FoS {best_m2d['sf_bishop']:.3f}"], textposition="top center",
                         name="Pusat Kritis",
                     ))
+                if best_m2d.get("bolt_lines"):
+                    bx_l, bz_l = [], []
+                    for xh, zh, xt, zt in best_m2d["bolt_lines"]:
+                        bx_l.extend([xh, xt, None])
+                        bz_l.extend([zh, zt, None])
+                    fig_m2d.add_trace(go.Scatter(
+                        x=bx_l, y=bz_l, mode="lines",
+                        line=dict(color="#22d3ee", width=2.5),
+                        name="Rock Bolt / Anchor",
+                    ))
 
             bg_draw = st.session_state.get("m21_bg_cache")
             if bg_draw is not None and bg_draw.get("bytes"):
@@ -1416,6 +1450,30 @@ with tab6:
                 margin=dict(l=15, r=85, t=35, b=110),
             )
             st.plotly_chart(fig_m2d, use_container_width=True)
+
+            if m2d_prob_en and best_m2d is not None:
+                mc_res = run_manual_probabilistic_mc(
+                    best_m2d,
+                    m2d["surface_df"], m2d["materials_df"], m2d["layers_df"], m2d["water_df"],
+                    cov_c_pct=m2d_cov_c, cov_phi_pct=m2d_cov_phi, n_sim=m2d_nsim, **m2d_kw,
+                )
+                p1, p2, p3, p4 = st.columns(4)
+                p1.metric("PoF (FoS < 1.0)", f"{mc_res['pof_pct']:.1f}%")
+                p2.metric("FoS Mean", f"{mc_res['fos_mean']:.3f}")
+                p3.metric("FoS P5 (5%)", f"{mc_res['fos_p5']:.3f}")
+                p4.metric("Reliability Index", f"{mc_res['ri']:.2f}")
+                if len(mc_res["fos_samples"]) > 0:
+                    fig_mc = go.Figure(go.Histogram(
+                        x=mc_res["fos_samples"], nbinsx=24,
+                        marker_color="#38bdf8", opacity=0.85, name="Distribusi FoS",
+                    ))
+                    fig_mc.add_vline(x=1.0, line_dash="dash", line_color="#ef4444", annotation_text="FoS = 1.0")
+                    fig_mc.update_layout(
+                        height=220, template="plotly_dark",
+                        xaxis_title="FoS (Bishop)", yaxis_title="Frekuensi",
+                        margin=dict(l=10, r=10, t=20, b=10), showlegend=False,
+                    )
+                    st.plotly_chart(fig_mc, use_container_width=True)
 
             if best_m2d is not None and len(best_m2d["slices_df"]) > 0:
                 with st.expander("📋 Detail Irisan (Slices) 2D Manual & Ekspor CSV"):
