@@ -299,16 +299,43 @@ tab1, tab2, tab3, tab4 = st.tabs([
 # TAB 1: 3D VIEWER
 # ---------------------------------------------------------------------------
 with tab1:
-    c_opt1, c_opt2, c_opt3, c_opt4, c_opt5, c_opt6 = st.columns([1.3, 1.0, 1.0, 1.0, 1.0, 0.9])
+    c_opt1, c_opt2, c_opt3, c_opt4, c_opt5, c_opt6, c_opt7 = st.columns([1.2, 1.0, 0.9, 0.9, 0.9, 0.9, 0.8])
     surf_mode = c_opt1.selectbox(
-        "Pewarnaan Permukaan Lereng:",
-        ["Heatmap Hazard (SF Zona)", "Litologi (Block Model)", "RMR89", "Elevasi Topografi (Z)"],
+        "Permukaan Lereng:",
+        ["Litologi (Block Model)", "Heatmap Hazard (SF Zona)", "RMR89", "Elevasi Topografi (Z)"],
     )
-    show_slip = c_opt2.checkbox("Bidang Gelincir Kritis 3D", value=True)
-    show_arrow = c_opt3.checkbox("Panah Vektor Longsor", value=True)
-    show_str = c_opt4.checkbox("Garis Jenjang (.STR)", value=True)
-    show_roi_box = c_opt5.checkbox("Wireframe Solid ROI", value=True)
-    z_scale = c_opt6.slider("Z-Scale 3D (1.0 = Asli):", 1.0, 3.0, 1.0, 0.2)
+    slip_color_mode = c_opt2.selectbox(
+        "Warna Bidang Slip:",
+        ["Base Normal Stress (MPa)", "Merah Polos"],
+    )
+    show_cutaway = c_opt3.checkbox("3D Cutaway Block", value=True)
+    show_slip = c_opt4.checkbox("Bidang Slip 3D", value=True)
+    show_arrow = c_opt5.checkbox("Vektor Longsor", value=True)
+    show_str = c_opt6.checkbox("Garis (.STR)", value=True)
+    z_scale = c_opt7.slider("Z-Scale:", 1.0, 3.0, 1.0, 0.2)
+    show_roi_box = True
+
+    # Palet warna diskrit Litologi yang konsisten antara permukaan atas & 4 dinding 3D Cutaway Block
+    lith_palette = ["#92400e", "#dc2626", "#9333ea", "#15803d", "#ca8a04", "#0284c7", "#475569"]
+    all_liths = roi_m.get("lith_list", ["Rock"])
+    lith_to_id = roi_m.get("lith_to_id", {name: i for i, name in enumerate(all_liths)})
+    n_l = max(1, len(all_liths))
+    disc_cs = []
+    for li, lname in enumerate(all_liths):
+        col_hex = lith_palette[li % len(lith_palette)]
+        lo = li / n_l
+        hi = (li + 1) / n_l
+        disc_cs.append([lo, col_hex])
+        disc_cs.append([hi, col_hex])
+
+    if surf_mode == "Litologi (Block Model)" or show_cutaway:
+        badges = " ".join(
+            f'<span style="display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:12px;color:#e2e8f0;">'
+            f'<span style="width:12px;height:12px;border-radius:2px;background:{lith_palette[i % len(lith_palette)]};display:inline-block;border:1px solid #fff;"></span>'
+            f'{lname}</span>'
+            for i, lname in enumerate(all_liths)
+        )
+        st.markdown(f'<div style="padding:4px 8px;background:#0f172a;border-radius:6px;border:1px solid #334155;margin-bottom:6px;"><b>Legenda Litologi 3D:</b> &nbsp;{badges}</div>', unsafe_allow_html=True)
 
     fig3d = go.Figure()
     gx, gy, z_dtm = roi_m["gx"], roi_m["gy"], roi_m["z_dtm"]
@@ -332,18 +359,16 @@ with tab1:
             x=vgx, y=vgy, z=vz_dtm, surfacecolor=hz,
             colorscale=colorscale, cmin=0.5, cmax=2.5,
             colorbar=dict(title="SF Lokal", x=1.02),
-            name="Lereng (Hazard SF)", opacity=0.92,
+            name="Lereng (Hazard SF)", opacity=0.95,
             hovertemplate="X: %{x:.1f}<br>Y: %{y:.1f}<br>Z: %{z:.1f}m<br>SF Min Lokal: %{surfacecolor:.2f}<extra></extra>",
         ))
     elif surf_mode == "Litologi (Block Model)":
         lith_grid = roi_m["vis_lith"]
-        uniq_l = sorted(list(set(lith_grid.ravel())))
-        l_map = {name: i for i, name in enumerate(uniq_l)}
-        l_num = np.vectorize(l_map.get)(lith_grid)
+        l_num = np.vectorize(lambda x: lith_to_id.get(x, 0))(lith_grid).astype(float)
         fig3d.add_trace(go.Surface(
             x=vgx, y=vgy, z=vz_dtm, surfacecolor=l_num,
-            colorscale="Portland", showscale=False,
-            name="Lereng (Litologi)", opacity=0.92,
+            colorscale=disc_cs, cmin=0.0, cmax=float(max(1, n_l)), showscale=False,
+            name="Lereng (Litologi)", opacity=0.95,
             text=lith_grid,
             hovertemplate="X: %{x:.1f}<br>Y: %{y:.1f}<br>Z: %{z:.1f}m<br>Litologi: %{text}<extra></extra>",
         ))
@@ -351,14 +376,25 @@ with tab1:
         fig3d.add_trace(go.Surface(
             x=vgx, y=vgy, z=vz_dtm, surfacecolor=roi_m["vis_rmr"],
             colorscale="Viridis", colorbar=dict(title="RMR89", x=1.02),
-            name="Lereng (RMR89)", opacity=0.92,
+            name="Lereng (RMR89)", opacity=0.95,
         ))
     else:
         fig3d.add_trace(go.Surface(
             x=vgx, y=vgy, z=vz_dtm, colorscale="Earth",
             colorbar=dict(title="Elev Z (m)", x=1.02),
-            name="Lereng (Elevasi Z)", opacity=0.92,
+            name="Lereng (Elevasi Z)", opacity=0.95,
         ))
+
+    # 3D Cutaway Block Geologi: 4 dinding samping menutup lapisan litologi di bawah DTM
+    if show_cutaway and "cutaway_walls" in roi_m:
+        for w in roi_m["cutaway_walls"]:
+            fig3d.add_trace(go.Surface(
+                x=w["x"], y=w["y"], z=w["z"], surfacecolor=w["lid"],
+                colorscale=disc_cs, cmin=0.0, cmax=float(max(1, n_l)), showscale=False,
+                opacity=0.88, name=f"Cutaway {w['name']}", showlegend=False,
+                text=w["lith"],
+                hovertemplate="Dinding Cutaway<br>X: %{x:.1f}<br>Y: %{y:.1f}<br>Z: %{z:.1f}m<br>Litologi: %{text}<extra></extra>",
+            ))
 
     if show_str and str_lines_df is not None and len(str_lines_df) > 0:
         lx, ly, lz = clip_str_lines_to_roi(str_lines_df, roi_m["roi_box"])
@@ -380,16 +416,34 @@ with tab1:
         rad_vis = 1.0 - (u_vis / r_m) ** 2 - (t_vis / r_t) ** 2
         z_sl_vis = np.where(rad_vis > 0.0, zc_c - r_m * np.sqrt(np.maximum(0.0, rad_vis)), np.nan)
         z_sl_plot = np.where((z_sl_vis < vz_dtm - 0.15) & (z_sl_vis >= roi_m["roi_box"]["z_min"]), z_sl_vis, np.nan)
-        fig3d.add_trace(go.Surface(
-            x=vgx, y=vgy, z=z_sl_plot,
-            colorscale=[[0, "#ef4444"], [1, "#991b1b"]],
-            showscale=False, opacity=0.70,
-            name=f"Bidang Gelincir Kritis (SF={crit['sf_bishop']:.2f})",
-            contours=dict(
-                x=dict(show=True, color="#fecaca", width=1),
-                y=dict(show=True, color="#fecaca", width=1),
-            ),
-        ))
+
+        if slip_color_mode.startswith("Base Normal") and "base_normal_mpa" in crit:
+            bn_filled = np.where(np.isnan(crit["base_normal_mpa"]), 0.0, crit["base_normal_mpa"])
+            bn_interp = RegularGridInterpolator(
+                (roi_m["ys"], roi_m["xs"]), bn_filled, bounds_error=False, fill_value=0.0
+            )
+            bn_vis = bn_interp(np.column_stack([vgy.ravel(), vgx.ravel()])).reshape(vgx.shape)
+            bn_vis = np.where(~np.isnan(z_sl_plot), bn_vis, np.nan)
+            b_max = max(0.5, float(np.nanmax(bn_vis))) if np.any(~np.isnan(bn_vis)) else 1.5
+            fig3d.add_trace(go.Surface(
+                x=vgx, y=vgy, z=z_sl_plot, surfacecolor=bn_vis,
+                colorscale="Jet", cmin=0.0, cmax=b_max,
+                colorbar=dict(title="Base Normal<br>Stress (MPa)", x=-0.04),
+                opacity=0.82,
+                name=f"Bidang Gelincir (SF={crit['sf_bishop']:.2f})",
+                hovertemplate="Base Normal Stress: %{surfacecolor:.3f} MPa<br>Z_slip: %{z:.1f}m<extra></extra>",
+            ))
+        else:
+            fig3d.add_trace(go.Surface(
+                x=vgx, y=vgy, z=z_sl_plot,
+                colorscale=[[0, "#ef4444"], [1, "#991b1b"]],
+                showscale=False, opacity=0.72,
+                name=f"Bidang Gelincir Kritis (SF={crit['sf_bishop']:.2f})",
+                contours=dict(
+                    x=dict(show=True, color="#fecaca", width=1),
+                    y=dict(show=True, color="#fecaca", width=1),
+                ),
+            ))
 
     if show_arrow:
         act = crit["active"]
@@ -753,11 +807,12 @@ with tab3:
         ov_ang = None
         card_title = f"Section A-A' (Az {az3:.0f}°)"
 
-    f1, f2, f3, f4 = st.columns([1.1, 0.9, 0.9, 0.9])
+    f1, f2, f3, f4, f5 = st.columns([1.1, 0.8, 0.8, 0.8, 0.8])
     fem_mode = f1.radio("Inspeksi Interaktif:", ["Deformasi Total (mm)", "Mohr-Coulomb Stress Ratio"], horizontal=True)
     f2.metric("SF 2D Bishop", f"{sec_disp['sf_bishop_2d']:.3f}", f"Overall {ov_ang}°" if ov_ang else None)
-    f3.metric("Deformasi Maksimum", f"{fem_disp['max_disp_mm']:.2f} mm")
-    f4.metric("Max Stress Ratio (τ/τ_allow)", f"{float(fem_disp['stress_ratio'].max()):.2f}")
+    f3.metric("Critical SRF (FEM)", f"{fem_disp.get('critical_srf', sec_disp['sf_bishop_2d']):.2f}")
+    f4.metric("Deformasi Maksimum", f"{fem_disp['max_disp_mm']:.2f} mm")
+    f5.metric("Max Stress Ratio (τ/τ_allow)", f"{float(fem_disp['stress_ratio'].max()):.2f}")
 
     pts_f = fem_disp["pts"]
     tc = fem_disp["tri_centers"]
