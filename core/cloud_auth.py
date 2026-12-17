@@ -17,7 +17,7 @@ import hashlib
 import platform
 import urllib.request
 import urllib.parse
-from datetime import datetime, date
+from datetime import datetime, date, timedelta, timezone
 from typing import Dict, Any, Optional
 
 CLOUD_API_URL = "https://script.google.com/macros/s/AKfycbz12Z4BSCnLAwf4kmcOoUwbZyUYD_Cxq0kxVNTQ9b1XKWjt-4dLd3-ReO5aL1gkYw_SjA/exec"
@@ -89,10 +89,51 @@ def _http_get(url: str, timeout: int = 10) -> Optional[Dict[str, Any]]:
 _LAST_NOTIFIED_TIME = 0
 
 
-def get_network_info() -> Dict[str, str]:
+def _is_private_ip(ip: str) -> bool:
+    s = ip.strip()
+    if not s or s in ("::1", "localhost"):
+        return True
+    if s.startswith(("10.", "127.", "192.168.")):
+        return True
+    if s.startswith("172."):
+        try:
+            oct2 = int(s.split(".")[1])
+            if 16 <= oct2 <= 31:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def get_client_ip_from_headers() -> str:
+    """Ambil IP asli pengunjung dari HTTP headers Streamlit (harus dipanggil di main thread)."""
+    try:
+        import streamlit as st
+        hdrs = getattr(getattr(st, "context", None), "headers", None)
+        if not hdrs:
+            return ""
+        for hname in ("X-Forwarded-For", "Cf-Connecting-Ip", "True-Client-Ip", "X-Real-Ip"):
+            val = hdrs.get(hname) or hdrs.get(hname.lower())
+            if val:
+                for part in str(val).split(","):
+                    cand = part.strip()
+                    if cand and not _is_private_ip(cand):
+                        return cand
+    except Exception:
+        pass
+    return ""
+
+
+def get_network_info(client_ip: str = "") -> Dict[str, str]:
+    target_ip = client_ip.strip() if client_ip and not _is_private_ip(client_ip) else ""
+    api_url = (
+        f"http://ip-api.com/json/{target_ip}?fields=status,message,country,regionName,city,isp,query"
+        if target_ip
+        else "http://ip-api.com/json/?fields=status,message,country,regionName,city,isp,query"
+    )
     try:
         req = urllib.request.Request(
-            "http://ip-api.com/json/?fields=status,message,country,regionName,city,isp,query",
+            api_url,
             headers={"User-Agent": "Mozilla/5.0"},
         )
         with urllib.request.urlopen(req, timeout=3) as resp:
@@ -102,7 +143,7 @@ def get_network_info() -> Dict[str, str]:
                 region = data.get("regionName", "")
                 loc = f"{city}, {region}" if (city and region) else (city or region or data.get("country", "Indonesia"))
                 return {
-                    "ip": data.get("query", "Unknown IP"),
+                    "ip": data.get("query", target_ip or "Unknown IP"),
                     "location": loc,
                     "isp": data.get("isp", "Internet Provider"),
                 }
@@ -146,14 +187,15 @@ def notify_online_visitor_async(
 ):
     """Mengirim notifikasi real-time ke Telegram Inovator setiap ada yang mengakses atau menggunakan Modul 17 Online."""
     import threading
+    client_ip = get_client_ip_from_headers()
 
     def _worker():
         try:
-            net_info = get_network_info()
+            net_info = get_network_info(client_ip=client_ip)
             ip = net_info.get("ip", "IP Cloud")
             loc = net_info.get("location", "Indonesia / Global")
             isp = net_info.get("isp", "Cloud Network")
-            now_str = datetime.now().strftime("%d-%b-%Y %H:%M WIB")
+            now_str = datetime.now(timezone(timedelta(hours=7))).strftime("%d-%b-%Y %H:%M WIB")
             platform_mode = "🌐 Streamlit Cloud (Online Live Show)" if is_cloud_hosted() else "💻 Desktop / Local Server"
 
             tg_text = (
@@ -193,9 +235,11 @@ def notify_usage_async(user_dict: Optional[Dict[str, Any]] = None, mode: str = "
     if not user_dict:
         user_dict = _load_local_license() or {}
 
+    client_ip = get_client_ip_from_headers()
+
     def _worker():
         try:
-            net_info = get_network_info()
+            net_info = get_network_info(client_ip=client_ip)
             hwid = get_hardware_id()
 
             if "No Internet" in net_info.get("ip", ""):
@@ -207,7 +251,7 @@ def notify_usage_async(user_dict: Optional[Dict[str, Any]] = None, mode: str = "
             ip = net_info.get("ip", "IP Tidak Terdeteksi")
             loc = net_info.get("location", "Indonesia")
             isp = net_info.get("isp", "Provider Internet")
-            now_str = datetime.now().strftime("%d-%b-%Y %H:%M WIB")
+            now_str = datetime.now(timezone(timedelta(hours=7))).strftime("%d-%b-%Y %H:%M WIB")
             header_tag = (
                 "🌐 *DETEKSI PEMAKAIAN LIVE SHOW ONLINE (MODUL 17)*"
                 if is_cloud_hosted()
