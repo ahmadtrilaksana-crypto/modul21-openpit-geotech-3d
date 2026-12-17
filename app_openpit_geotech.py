@@ -1183,7 +1183,29 @@ with tab6:
             m2d["surface_df"] = surf_ed.sort_values("X").reset_index(drop=True)
 
         with st.expander("2. Material & Lapisan Poligon (Regions)", expanded=False):
-            mat_ed = st.data_editor(m2d["materials_df"], num_rows="dynamic", use_container_width=True, key="m2d_mat_ed")
+            mat_ed = st.data_editor(
+                m2d["materials_df"],
+                column_order=["Material", "c_kPa", "phi_deg", "gamma_kNm3"],
+                num_rows="dynamic",
+                use_container_width=True,
+                key="m2d_mat_ed",
+            )
+            if "Color" not in mat_ed.columns:
+                mat_ed["Color"] = "#64748b"
+            mat_ed["Color"] = mat_ed["Color"].apply(
+                lambda c: c if isinstance(c, str) and c.startswith("#") and len(c) == 7 else "#64748b"
+            )
+            if len(mat_ed) > 0:
+                st.caption("🎨 Klik kotak warna untuk membuka pop-up pilihan warna lapisan:")
+                n_mat = len(mat_ed)
+                cp_cols = st.columns(min(3, n_mat))
+                for m_i, (r_idx, m_row) in enumerate(mat_ed.iterrows()):
+                    mat_lbl = str(m_row.get("Material") or f"Material {m_i + 1}")
+                    cur_hex = str(m_row["Color"])
+                    picked = cp_cols[m_i % min(3, n_mat)].color_picker(
+                        mat_lbl, value=cur_hex, key=f"m2d_cp_{r_idx}"
+                    )
+                    mat_ed.at[r_idx, "Color"] = picked
             lay_ed = st.data_editor(m2d["layers_df"], num_rows="dynamic", use_container_width=True, key="m2d_lay_ed")
             m2d["materials_df"] = mat_ed
             m2d["layers_df"] = lay_ed
