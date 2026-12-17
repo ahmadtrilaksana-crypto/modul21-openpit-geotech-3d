@@ -46,6 +46,7 @@ from manual_2d_engine import (
     run_manual_grid_radius_search,
     run_manual_entry_exit_search,
 )
+from project_io import serialize_m21art, deserialize_m21art
 
 st.set_page_config(
     page_title="Modul 21: Open Pit Geotech 2D & 3D | Trilaksana",
@@ -96,6 +97,82 @@ st.markdown(
 
 render_auth_sidebar()
 
+if "disc_sets_df" not in st.session_state:
+    st.session_state["disc_sets_df"] = default_discontinuity_sets()
+if "m2d_state" not in st.session_state:
+    st.session_state["m2d_state"] = default_manual_2d_model()
+
+with st.sidebar.expander("💾 Simpan / Buka Project (.m21art)", expanded=False):
+    proj_name_in = st.text_input("Nama Project:", value=st.session_state.get("m21_proj_name", "Pit_Geotech_M21"), key="m21_proj_name")
+    up_m21art = st.file_uploader("📂 Open Project (.m21art)", type=["m21art"], key="m21art_uploader")
+    if up_m21art is not None:
+        up_sig = f"{up_m21art.name}:{up_m21art.size}"
+        if st.session_state.get("m21art_loaded_sig") != up_sig:
+            try:
+                loaded = deserialize_m21art(up_m21art.getvalue())
+                man = loaded["manifest"]
+                sb = man.get("sidebar", {})
+                t6p = man.get("tab6_params", {})
+                if loaded.get("disc_sets_df") is not None:
+                    st.session_state["disc_sets_df"] = loaded["disc_sets_df"]
+                if loaded.get("m2d_state"):
+                    st.session_state["m2d_state"] = loaded["m2d_state"]
+                if loaded.get("uploaded_data") is not None:
+                    st.session_state["uploaded_proj_data"] = loaded["uploaded_data"]
+                else:
+                    st.session_state.pop("uploaded_proj_data", None)
+                if loaded.get("bg_cache") is not None:
+                    st.session_state["m21_bg_cache"] = loaded["bg_cache"]
+                else:
+                    st.session_state.pop("m21_bg_cache", None)
+                for wk, wv in sb.items():
+                    if wv is not None:
+                        st.session_state[wk] = tuple(wv) if isinstance(wv, list) and wk in ("sb_rx", "sb_ry", "sb_rz") else wv
+                for tk, tv in t6p.items():
+                    if tv is not None:
+                        st.session_state[tk] = tuple(tv) if isinstance(tv, list) else tv
+                st.session_state["m21art_loaded_sig"] = up_sig
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Gagal membuka .m21art: {exc}")
+
+    _sb_export = {
+        k: st.session_state.get(k)
+        for k in [
+            "sb_data_src", "sb_rx", "sb_ry", "sb_rz", "sb_kh", "sb_az_step", "sb_grid_n",
+            "sb_gw_choice", "sb_ru", "sb_gw_depth", "sb_gw_elev", "sb_surcharge", "sb_surcharge_z",
+            "sb_support", "sb_bolt_cap", "sb_bolt_sp", "sb_bolt_len", "sb_bolt_ang",
+            "sb_anisotropy", "sb_az_mode", "sb_sel_az",
+        ]
+        if k in st.session_state
+    }
+    _t6_export = {
+        k: st.session_state.get(k)
+        for k in [
+            "m2d_slip_mode", "m2d_kh", "m2d_tcd", "m2d_tcw", "m2d_ptl", "m2d_ptx",
+            "m2d_gxc", "m2d_gzc", "m2d_grr", "m2d_ee_en", "m2d_ee_ex",
+        ]
+        if k in st.session_state
+    }
+    _art_bytes = serialize_m21art(
+        project_name=proj_name_in,
+        data_src=str(st.session_state.get("sb_data_src", "Demo 1: Pit Multi-Bench & Block Model (Siap Pakai)")),
+        sidebar_state=_sb_export,
+        disc_sets_df=st.session_state["disc_sets_df"],
+        m2d_state=st.session_state["m2d_state"],
+        tab6_params=_t6_export,
+        uploaded_data=st.session_state.get("uploaded_proj_data") if str(st.session_state.get("sb_data_src", "")).startswith("Upload") else None,
+        bg_cache=st.session_state.get("m21_bg_cache"),
+    )
+    _safe_pname = "".join(c if c.isalnum() or c in "-_" else "_" for c in proj_name_in.strip()) or "Pit_Geotech_M21"
+    st.download_button(
+        "💾 Save Project (.m21art)",
+        data=_art_bytes,
+        file_name=f"{_safe_pname}.m21art",
+        mime="application/octet-stream",
+        use_container_width=True,
+    )
+
 # ---------------------------------------------------------------------------
 # SIDEBAR: DATA INPUT, 3D SOLID ROI, & PARAMETER ANALISA
 # ---------------------------------------------------------------------------
@@ -107,6 +184,7 @@ data_src = st.sidebar.radio(
         "Demo 2: Terintegrasi Modul 20 (125 Bor) + Desain Pit 3D (Modul 08)",
         "Upload Block Model + DTM Sendiri",
     ],
+    key="sb_data_src",
 )
 
 roi_solid_parsed = None
@@ -127,38 +205,48 @@ else:
     up_dtm = st.sidebar.file_uploader("Upload DTM / Desain Pit (.csv/.str/.dtm/.obj/.stl/.dxf)", type=["csv", "xlsx", "str", "dtm", "obj", "stl", "dxf"])
     up_roi = st.sidebar.file_uploader("Opsional: Upload 3D Solid ROI (.obj/.stl/.dxf)", type=["obj", "stl", "dxf"])
 
-    if not (up_bm and up_dtm):
+    saved_up = st.session_state.get("uploaded_proj_data")
+    if up_bm and up_dtm:
+        try:
+            if up_bm.name.lower().endswith((".xlsx", ".xls")):
+                bm_raw = pd.read_excel(up_bm)
+            else:
+                bm_raw = pd.read_csv(up_bm, sep=None, engine="python")
+            bm_df = standardize_block_model(bm_raw)
+            dtm_bytes = up_dtm.getvalue()
+            dtm_df = parse_dtm_file(dtm_bytes, up_dtm.name)
+            if up_dtm.name.lower().endswith((".str", ".dtm")):
+                str_lines_df = parse_str_lines(dtm_bytes)
+            if up_roi is not None:
+                try:
+                    roi_solid_parsed = parse_roi_solid_file(up_roi.getvalue(), up_roi.name)
+                    st.sidebar.success(f"Solid ROI aktif: {up_roi.name}")
+                except Exception as exc:
+                    st.sidebar.warning(f"Solid ROI gagal dibaca ({exc}), memakai kotak ROI manual.")
+            st.session_state["uploaded_proj_data"] = {
+                "bm_df": bm_df, "dtm_df": dtm_df, "str_lines_df": str_lines_df, "roi_solid_parsed": roi_solid_parsed,
+            }
+        except Exception as exc:
+            st.error(f"Gagal membaca file input: {exc}")
+            st.stop()
+    elif saved_up is not None:
+        bm_df = saved_up["bm_df"]
+        dtm_df = saved_up["dtm_df"]
+        str_lines_df = saved_up.get("str_lines_df")
+        roi_solid_parsed = saved_up.get("roi_solid_parsed")
+        st.sidebar.info("📂 Data Block Model & DTM dipulihkan dari file project `.m21art`.")
+    else:
         st.info(
             "📂 **Mode Upload Aktif.** Silakan unggah **Block Model Geoteknik 3D (`.csv` hasil ekspor Modul 20)** dan **DTM Topografi Pit (`.csv/.obj/.stl/.dxf`)** di panel sebelah kiri, atau pilih mode **Demo** untuk mencoba langsung."
         )
         st.stop()
 
-    try:
-        if up_bm.name.lower().endswith((".xlsx", ".xls")):
-            bm_raw = pd.read_excel(up_bm)
-        else:
-            bm_raw = pd.read_csv(up_bm, sep=None, engine="python")
-        bm_df = standardize_block_model(bm_raw)
-        dtm_bytes = up_dtm.getvalue()
-        dtm_df = parse_dtm_file(dtm_bytes, up_dtm.name)
-        if up_dtm.name.lower().endswith((".str", ".dtm")):
-            str_lines_df = parse_str_lines(dtm_bytes)
-    except Exception as exc:
-        st.error(f"Gagal membaca file input: {exc}")
-        st.stop()
-
-    if up_roi is not None:
-        try:
-            roi_solid_parsed = parse_roi_solid_file(up_roi.getvalue(), up_roi.name)
-            init_roi = {
-                "x_min": roi_solid_parsed["x_min"], "x_max": roi_solid_parsed["x_max"],
-                "y_min": roi_solid_parsed["y_min"], "y_max": roi_solid_parsed["y_max"],
-                "z_min": roi_solid_parsed["z_min"], "z_max": roi_solid_parsed["z_max"],
-            }
-            st.sidebar.success(f"Solid ROI aktif: {up_roi.name}")
-        except Exception as exc:
-            st.sidebar.warning(f"Solid ROI gagal dibaca ({exc}), memakai kotak ROI manual.")
-            init_roi = None
+    if roi_solid_parsed is not None:
+        init_roi = {
+            "x_min": roi_solid_parsed["x_min"], "x_max": roi_solid_parsed["x_max"],
+            "y_min": roi_solid_parsed["y_min"], "y_max": roi_solid_parsed["y_max"],
+            "z_min": roi_solid_parsed["z_min"], "z_max": roi_solid_parsed["z_max"],
+        }
     else:
         init_roi = None
 
@@ -182,16 +270,19 @@ rx = st.sidebar.slider(
     "Rentang Easting X (m):",
     min_value=x_all_min, max_value=x_all_max,
     value=(float(np.clip(init_roi["x_min"], x_all_min, x_all_max)), float(np.clip(init_roi["x_max"], x_all_min, x_all_max))),
+    key="sb_rx",
 )
 ry = st.sidebar.slider(
     "Rentang Northing Y (m):",
     min_value=y_all_min, max_value=y_all_max,
     value=(float(np.clip(init_roi["y_min"], y_all_min, y_all_max)), float(np.clip(init_roi["y_max"], y_all_min, y_all_max))),
+    key="sb_ry",
 )
 rz = st.sidebar.slider(
     "Rentang Elevasi Z (m):",
     min_value=z_all_min, max_value=z_all_max,
     value=(float(np.clip(init_roi["z_min"], z_all_min, z_all_max)), float(np.clip(init_roi["z_max"], z_all_min, z_all_max))),
+    key="sb_rz",
 )
 
 roi_box = {
@@ -201,42 +292,43 @@ roi_box = {
 }
 
 st.sidebar.header("⚙️ 3. Parameter Analisa 3D & 2D")
-kh_val = st.sidebar.slider("Koefisien Seismik (kh, g):", 0.0, 0.30, 0.05, 0.01)
-az_step = st.sidebar.selectbox("Step Azimuth Pencarian 3D (°):", [10, 15, 20, 30], index=1)
-grid_n = st.sidebar.selectbox("Resolusi Grid ROI (N×N):", [28, 36, 44], index=1)
+kh_val = st.sidebar.slider("Koefisien Seismik (kh, g):", 0.0, 0.30, 0.05, 0.01, key="sb_kh")
+az_step = st.sidebar.selectbox("Step Azimuth Pencarian 3D (°):", [10, 15, 20, 30], index=1, key="sb_az_step")
+grid_n = st.sidebar.selectbox("Resolusi Grid ROI (N×N):", [28, 36, 44], index=1, key="sb_grid_n")
 
 st.sidebar.header("💧 4. Air Tanah, Beban & Ground Support")
 gw_choice = st.sidebar.selectbox(
     "Model Air Tanah:",
     ["Pore Pressure Ratio (ru)", "Muka Air Tanah (Kedalaman dari DTM)", "Elevasi Muka Air Konstan (Z)"],
+    key="sb_gw_choice",
 )
 ru_val = 0.15
 gw_depth_m = 8.0
 gw_elev_m = float(0.5 * (rz[0] + rz[1]))
 if gw_choice.startswith("Pore"):
     gw_mode = "ru"
-    ru_val = st.sidebar.slider("Pore Pressure Ratio (ru):", 0.0, 0.50, 0.15, 0.05)
+    ru_val = st.sidebar.slider("Pore Pressure Ratio (ru):", 0.0, 0.50, 0.15, 0.05, key="sb_ru")
 elif gw_choice.startswith("Muka"):
     gw_mode = "depth"
-    gw_depth_m = st.sidebar.slider("Kedalaman Muka Air di Bawah DTM (m):", 0.0, 40.0, 8.0, 1.0)
+    gw_depth_m = st.sidebar.slider("Kedalaman Muka Air di Bawah DTM (m):", 0.0, 40.0, 8.0, 1.0, key="sb_gw_depth")
 else:
     gw_mode = "elev"
-    gw_elev_m = st.sidebar.slider("Elevasi Muka Air Tanah Z (m):", float(rz[0]), float(rz[1]), float(0.5 * (rz[0] + rz[1])), 1.0)
+    gw_elev_m = st.sidebar.slider("Elevasi Muka Air Tanah Z (m):", float(rz[0]), float(rz[1]), float(0.5 * (rz[0] + rz[1])), 1.0, key="sb_gw_elev")
 
-surcharge_kpa = st.sidebar.slider("Beban Luar / Surcharge (kPa, Truk/Stockpile):", 0.0, 200.0, 0.0, 10.0)
+surcharge_kpa = st.sidebar.slider("Beban Luar / Surcharge (kPa, Truk/Stockpile):", 0.0, 200.0, 0.0, 10.0, key="sb_surcharge")
 surcharge_elev_min = float(rz[0] + 0.65 * (rz[1] - rz[0]))
 if surcharge_kpa > 0.0:
     surcharge_elev_min = st.sidebar.slider(
-        "Zona Elevasi Beban (Z ≥ m):", float(rz[0]), float(rz[1]), surcharge_elev_min, 1.0
+        "Zona Elevasi Beban (Z ≥ m):", float(rz[0]), float(rz[1]), surcharge_elev_min, 1.0, key="sb_surcharge_z",
     )
 
-support_enabled = st.sidebar.checkbox("Aktifkan Ground Support (Rock Bolt / Soil Nail)", value=False)
+support_enabled = st.sidebar.checkbox("Aktifkan Ground Support (Rock Bolt / Soil Nail)", value=False, key="sb_support")
 bolt_cap_kn, bolt_spacing_m, bolt_length_m, bolt_angle_deg = 150.0, 2.5, 12.0, 15.0
 if support_enabled:
-    bolt_cap_kn = st.sidebar.slider("Kapasitas Tarik Baut (kN):", 50.0, 400.0, 150.0, 25.0)
-    bolt_spacing_m = st.sidebar.slider("Spasi Baut Sx = Sy (m):", 1.0, 5.0, 2.5, 0.5)
-    bolt_length_m = st.sidebar.slider("Panjang Baut (m):", 4.0, 25.0, 12.0, 1.0)
-    bolt_angle_deg = st.sidebar.slider("Sudut Pasang Baut (°):", 0.0, 45.0, 15.0, 5.0)
+    bolt_cap_kn = st.sidebar.slider("Kapasitas Tarik Baut (kN):", 50.0, 400.0, 150.0, 25.0, key="sb_bolt_cap")
+    bolt_spacing_m = st.sidebar.slider("Spasi Baut Sx = Sy (m):", 1.0, 5.0, 2.5, 0.5, key="sb_bolt_sp")
+    bolt_length_m = st.sidebar.slider("Panjang Baut (m):", 4.0, 25.0, 12.0, 1.0, key="sb_bolt_len")
+    bolt_angle_deg = st.sidebar.slider("Sudut Pasang Baut (°):", 0.0, 45.0, 15.0, 5.0, key="sb_bolt_ang")
 
 st.sidebar.header("🧭 5. Struktur Geologi & Anisotropi")
 if "disc_sets_df" not in st.session_state:
@@ -245,6 +337,7 @@ anisotropy_enabled = st.sidebar.checkbox(
     "Aktifkan Kekuatan Anisotropik (Bidang Lemah)",
     value=False,
     help="Menurunkan c & phi searah bidang perlapisan/foliasi/sesar dari Tab 5.",
+    key="sb_anisotropy",
 )
 disc_sets_records = st.session_state["disc_sets_df"].to_dict(orient="records")
 
@@ -288,6 +381,7 @@ avail_az = sorted(list(lem_3d["by_azimuth"].keys()))
 az_mode = st.sidebar.radio(
     "Fokus Arah Gelincir (Azimuth):",
     ["Otomatis (Paling Kritis)", "Pilih Azimuth Manual (0°–360°)"],
+    key="sb_az_mode",
 )
 if az_mode.startswith("Pilih") and len(avail_az) > 0:
     def _az_label(a: int) -> str:
@@ -298,7 +392,7 @@ if az_mode.startswith("Pilih") and len(avail_az) > 0:
 
     crit_az_int = int(lem_3d["critical"]["azimuth_deg"])
     def_idx = avail_az.index(crit_az_int) if crit_az_int in avail_az else 0
-    sel_az = st.sidebar.selectbox("Pilih Arah Gelincir (°):", avail_az, index=def_idx, format_func=_az_label)
+    sel_az = st.sidebar.selectbox("Pilih Arah Gelincir (°):", avail_az, index=def_idx, format_func=_az_label, key="sb_sel_az")
     crit = lem_3d["by_azimuth"][sel_az]
 else:
     crit = lem_3d["critical"]
@@ -1107,18 +1201,31 @@ with tab6:
 
         with st.expander("4. Opsional: Background Image Trace (.PNG/.JPG)", expanded=False):
             bg_img = st.file_uploader("Upload Gambar Penampang (.PNG/.JPG)", type=["png", "jpg", "jpeg"], key="m2d_bg_img")
+            bg_c = st.session_state.get("m21_bg_cache")
             if bg_img is not None:
                 sx_v = m2d["surface_df"]["X"].values.astype(float)
                 sz_v = m2d["surface_df"]["Z"].values.astype(float)
                 c_bg1, c_bg2 = st.columns(2)
-                bg_x0 = c_bg1.number_input("Bg Xmin", value=float(sx_v.min()))
-                bg_x1 = c_bg2.number_input("Bg Xmax", value=float(sx_v.max()))
-                bg_z0 = c_bg1.number_input("Bg Zmin", value=float(sz_v.min() - 15.0))
-                bg_z1 = c_bg2.number_input("Bg Zmax", value=float(sz_v.max() + 15.0))
+                bg_x0 = c_bg1.number_input("Bg Xmin", value=float(sx_v.min()), key="m2d_bg_x0")
+                bg_x1 = c_bg2.number_input("Bg Xmax", value=float(sx_v.max()), key="m2d_bg_x1")
+                bg_z0 = c_bg1.number_input("Bg Zmin", value=float(sz_v.min() - 15.0), key="m2d_bg_z0")
+                bg_z1 = c_bg2.number_input("Bg Zmax", value=float(sz_v.max() + 15.0), key="m2d_bg_z1")
+                st.session_state["m21_bg_cache"] = {
+                    "bytes": bg_img.getvalue(), "name": bg_img.name,
+                    "x0": bg_x0, "x1": bg_x1, "z0": bg_z0, "z1": bg_z1,
+                }
+            elif bg_c is not None:
+                c_bg1, c_bg2 = st.columns(2)
+                bg_x0 = c_bg1.number_input("Bg Xmin", value=float(bg_c["x0"]), key="m2d_bg_x0")
+                bg_x1 = c_bg2.number_input("Bg Xmax", value=float(bg_c["x1"]), key="m2d_bg_x1")
+                bg_z0 = c_bg1.number_input("Bg Zmin", value=float(bg_c["z0"]), key="m2d_bg_z0")
+                bg_z1 = c_bg2.number_input("Bg Zmax", value=float(bg_c["z1"]), key="m2d_bg_z1")
+                st.session_state["m21_bg_cache"].update({"x0": bg_x0, "x1": bg_x1, "z0": bg_z0, "z1": bg_z1})
 
         slip_mode_2d = st.radio(
             "Metode Penentuan Bidang Gelincir:",
             ["Grid & Radius (+ Kontur FoS)", "Entry & Exit", "Non-Circular / Block Slip (Manual)"],
+            key="m2d_slip_mode",
         )
 
         sx_a = m2d["surface_df"]["X"].values.astype(float)
@@ -1254,13 +1361,14 @@ with tab6:
                     name="Pusat Kritis",
                 ))
 
-        if bg_img is not None:
-            b64_img = base64.b64encode(bg_img.getvalue()).decode()
-            mime_i = "image/png" if bg_img.name.lower().endswith("png") else "image/jpeg"
+        bg_draw = st.session_state.get("m21_bg_cache")
+        if bg_draw is not None and bg_draw.get("bytes"):
+            b64_img = base64.b64encode(bg_draw["bytes"]).decode()
+            mime_i = "image/png" if str(bg_draw.get("name", "")).lower().endswith("png") else "image/jpeg"
             fig_m2d.add_layout_image(dict(
                 source=f"data:{mime_i};base64,{b64_img}",
-                xref="x", yref="y", x=bg_x0, y=bg_z1,
-                sizex=max(1.0, bg_x1 - bg_x0), sizey=max(1.0, bg_z1 - bg_z0),
+                xref="x", yref="y", x=bg_draw["x0"], y=bg_draw["z1"],
+                sizex=max(1.0, bg_draw["x1"] - bg_draw["x0"]), sizey=max(1.0, bg_draw["z1"] - bg_draw["z0"]),
                 sizing="stretch", opacity=0.45, layer="below",
             ))
 
