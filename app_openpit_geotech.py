@@ -38,6 +38,14 @@ from pit_slope_engine import (
     build_hoek_brown_table,
     build_stereonet_svg,
 )
+from manual_2d_engine import (
+    default_manual_2d_model,
+    extract_manual_model_from_section,
+    parse_2d_dxf_or_csv,
+    evaluate_2d_manual_slip,
+    run_manual_grid_radius_search,
+    run_manual_entry_exit_search,
+)
 
 st.set_page_config(
     page_title="Modul 21: Open Pit Geotech 2D & 3D | Trilaksana",
@@ -303,12 +311,13 @@ k3.metric("Azimuth Longsor Kritis", f"{crit['azimuth_deg']:.0f}°")
 k4.metric("Volume Potensi Longsor", f"{crit['volume_m3']:,.0f} m³")
 k5.metric("Tonase Potensi Longsor", f"{crit['tonnage_ton']:,.0f} ton")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🏔️ 1. Visualisasi 3D Lereng & Slip Kritis",
     "📐 2. Auto Cross-Section 2D & Polar (0°–360°)",
     "🔬 3. Desain Lereng & FEM 2D",
     "📤 4. Ekspor Mesh & Laporan",
     "🧭 5. Stereonet, Anisotropi & Hoek-Brown",
+    "✏️ 6. Studio 2D Manual",
 ])
 
 # ---------------------------------------------------------------------------
@@ -1028,3 +1037,231 @@ with tab5:
         )
         st.components.v1.html(f'<div style="background:#fff;padding:8px;border-radius:8px;">{stereo_svg}</div>', height=435)
         st.caption("Garis putus-putus hijau = bidang lereng pit kritis; kurva & titik berwarna = Great Circle & Pole tiap set struktur aktif.")
+
+# ---------------------------------------------------------------------------
+# TAB 6: STUDIO 2D MANUAL (GEOMETRI POLIGON, GRID & RADIUS, ENTRY-EXIT, NON-CIRCULAR)
+# ---------------------------------------------------------------------------
+with tab6:
+    import base64
+    st.subheader("Studio 2D Manual — Geometri Lapisan, Grid & Radius, Entry–Exit, & Non-Circular")
+
+    if "m2d_state" not in st.session_state:
+        st.session_state["m2d_state"] = default_manual_2d_model()
+
+    # Toolbar sumber data
+    tb1, tb2, tb3 = st.columns([1.15, 0.9, 1.35])
+    if tb1.button("📥 Salin dari Section Aktif Modul 21", use_container_width=True):
+        st.session_state["m2d_state"] = extract_manual_model_from_section(roi_m, active_2d, cond=cond_dict)
+        st.rerun()
+    if tb2.button("🔄 Reset Contoh 3-Lapis", use_container_width=True):
+        st.session_state["m2d_state"] = default_manual_2d_model()
+        st.rerun()
+    up_2d_geom = tb3.file_uploader("Impor Garis Lereng (.DXF / .CSV)", type=["dxf", "csv"], key="m2d_up_geom", label_visibility="collapsed")
+    if up_2d_geom is not None:
+        try:
+            imp_surf = parse_2d_dxf_or_csv(up_2d_geom.getvalue(), up_2d_geom.name)
+            st.session_state["m2d_state"]["surface_df"] = imp_surf
+            st.success(f"Garis lereng diimpor ({len(imp_surf)} titik) dari {up_2d_geom.name}")
+        except Exception as exc:
+            st.error(f"Gagal impor DXF/CSV 2D: {exc}")
+
+    m2d = st.session_state["m2d_state"]
+    col_ed, col_vis = st.columns([1.0, 1.55])
+
+    with col_ed:
+        with st.expander("1. Koordinat Permukaan Lereng (X, Z)", expanded=False):
+            surf_ed = st.data_editor(m2d["surface_df"], num_rows="dynamic", use_container_width=True, key="m2d_surf_ed")
+            m2d["surface_df"] = surf_ed.sort_values("X").reset_index(drop=True)
+
+        with st.expander("2. Material & Lapisan Poligon (Regions)", expanded=False):
+            mat_ed = st.data_editor(m2d["materials_df"], num_rows="dynamic", use_container_width=True, key="m2d_mat_ed")
+            lay_ed = st.data_editor(m2d["layers_df"], num_rows="dynamic", use_container_width=True, key="m2d_lay_ed")
+            m2d["materials_df"] = mat_ed
+            m2d["layers_df"] = lay_ed
+
+        with st.expander("3. Air Tanah, Tension Crack, Point Load & Seismik", expanded=False):
+            wat_ed = st.data_editor(m2d["water_df"], num_rows="dynamic", use_container_width=True, key="m2d_wat_ed")
+            m2d["water_df"] = wat_ed.sort_values("X").reset_index(drop=True)
+            sx_all = m2d["surface_df"]["X"].values.astype(float)
+            x_lo_m, x_hi_m = float(sx_all.min()), float(sx_all.max())
+            kh_m = st.slider("Seismik kh (g):", 0.0, 0.30, 0.0, 0.02, key="m2d_kh")
+            tc_d = st.slider("Kedalaman Tension Crack (m):", 0.0, 10.0, 0.0, 0.5, key="m2d_tcd")
+            tc_w = st.slider("Isi Air Tension Crack (%):", 0.0, 100.0, 0.0, 10.0, key="m2d_tcw") if tc_d > 0 else 0.0
+            pt_load = st.slider("Point Load (kN/m):", 0.0, 300.0, 0.0, 10.0, key="m2d_ptl")
+            pt_x = st.slider("Posisi X Point Load (m):", x_lo_m, x_hi_m, float(0.75 * x_hi_m + 0.25 * x_lo_m), key="m2d_ptx") if pt_load > 0 else 0.0
+
+        with st.expander("4. Opsional: Background Image Trace (.PNG/.JPG)", expanded=False):
+            bg_img = st.file_uploader("Upload Gambar Penampang (.PNG/.JPG)", type=["png", "jpg", "jpeg"], key="m2d_bg_img")
+            if bg_img is not None:
+                sx_v = m2d["surface_df"]["X"].values.astype(float)
+                sz_v = m2d["surface_df"]["Z"].values.astype(float)
+                c_bg1, c_bg2 = st.columns(2)
+                bg_x0 = c_bg1.number_input("Bg Xmin", value=float(sx_v.min()))
+                bg_x1 = c_bg2.number_input("Bg Xmax", value=float(sx_v.max()))
+                bg_z0 = c_bg1.number_input("Bg Zmin", value=float(sz_v.min() - 15.0))
+                bg_z1 = c_bg2.number_input("Bg Zmax", value=float(sz_v.max() + 15.0))
+
+        slip_mode_2d = st.radio(
+            "Metode Penentuan Bidang Gelincir:",
+            ["Grid & Radius (+ Kontur FoS)", "Entry & Exit", "Non-Circular / Block Slip (Manual)"],
+        )
+
+        sx_a = m2d["surface_df"]["X"].values.astype(float)
+        sz_a = m2d["surface_df"]["Z"].values.astype(float)
+        x_lo, x_hi = float(sx_a.min()), float(sx_a.max())
+        z_lo, z_hi = float(sz_a.min()), float(sz_a.max())
+        span_x_m = max(10.0, x_hi - x_lo)
+        span_z_m = max(5.0, z_hi - z_lo)
+
+        m2d_kw = dict(kh=kh_m, tc_depth_m=tc_d, tc_water_pct=tc_w, pt_load_kn_m=pt_load, pt_load_x=pt_x)
+
+        gr_res, ee_res, best_m2d = None, None, None
+        if slip_mode_2d.startswith("Grid"):
+            g_xc = st.slider("Rentang Grid Pusat Xc:", x_lo, x_hi, (x_lo + 0.15 * span_x_m, x_lo + 0.65 * span_x_m), key="m2d_gxc")
+            g_zc = st.slider("Rentang Grid Pusat Zc:", z_hi, z_hi + 2.5 * span_z_m, (z_hi + 0.2 * span_z_m, z_hi + 1.4 * span_z_m), key="m2d_gzc")
+            g_rr = st.slider("Rentang Radius R (m):", 5.0, 2.5 * span_x_m, (0.5 * span_z_m, 1.8 * span_z_m), key="m2d_grr")
+            gr_res = run_manual_grid_radius_search(
+                m2d["surface_df"], m2d["materials_df"], m2d["layers_df"], m2d["water_df"],
+                xc_range=g_xc, zc_range=g_zc, n_grid=6, r_range=g_rr, n_r=5, **m2d_kw,
+            )
+            best_m2d = gr_res["best"]
+        elif slip_mode_2d.startswith("Entry"):
+            ee_en = st.slider("Rentang Entry X (Crest):", x_lo, x_hi, (x_lo + 0.55 * span_x_m, x_lo + 0.85 * span_x_m), key="m2d_ee_en")
+            ee_ex = st.slider("Rentang Exit X (Toe):", x_lo, x_hi, (x_lo + 0.10 * span_x_m, x_lo + 0.35 * span_x_m), key="m2d_ee_ex")
+            ee_res = run_manual_entry_exit_search(
+                m2d["surface_df"], m2d["materials_df"], m2d["layers_df"], m2d["water_df"],
+                entry_x=ee_en, exit_x=ee_ex, n_pts=5, **m2d_kw,
+            )
+            best_m2d = ee_res["best"]
+        else:
+            st.markdown("**Titik Patahan Bidang Gelincir Non-Circular (X, Z):**")
+            slip_ed = st.data_editor(m2d["manual_slip_df"], num_rows="dynamic", use_container_width=True, key="m2d_slip_ed")
+            m2d["manual_slip_df"] = slip_ed.sort_values("X").reset_index(drop=True)
+            best_m2d = evaluate_2d_manual_slip(
+                m2d["manual_slip_df"]["X"].values.astype(float),
+                m2d["manual_slip_df"]["Z"].values.astype(float),
+                m2d["surface_df"], m2d["materials_df"], m2d["layers_df"], m2d["water_df"], **m2d_kw,
+            )
+
+    with col_vis:
+        if best_m2d is not None:
+            k_1, k_2, k_3, k_4, k_5 = st.columns(5)
+            k_1.metric("Ordinary", f"{best_m2d['sf_ordinary']:.3f}")
+            k_2.metric("Bishop", f"{best_m2d['sf_bishop']:.3f}")
+            k_3.metric("Janbu", f"{best_m2d['sf_janbu']:.3f}")
+            k_4.metric("Spencer", f"{best_m2d['sf_spencer']:.3f}")
+            k_5.metric("Morgenstern-P", f"{best_m2d['sf_mp']:.3f}")
+        else:
+            st.warning("Belum ditemukan bidang gelincir valid pada rentang ini. Geser rentang Grid/Entry-Exit atau periksa koordinat Non-Circular.")
+
+        fig_m2d = go.Figure()
+        sx_p = m2d["surface_df"]["X"].values.astype(float)
+        sz_p = m2d["surface_df"]["Z"].values.astype(float)
+        x_p0, x_p1 = float(sx_p.min()), float(sx_p.max())
+
+        # Gambar Poligon Lapisan (Regions)
+        mat_col_map = {str(r["Material"]): str(r.get("Color", "#64748b")) for _, r in m2d["materials_df"].iterrows()}
+        xs_poly = np.linspace(x_p0, x_p1, 40)
+        z_surf_poly = np.interp(xs_poly, sx_p, sz_p)
+        z_prev_top = z_surf_poly.copy()
+        for _, lr in m2d["layers_df"].iterrows():
+            mname = str(lr["Material"])
+            zb_l, zb_r = float(lr["Z_Base_Left"]), float(lr["Z_Base_Right"])
+            t_p = (xs_poly - x_p0) / max(1.0, x_p1 - x_p0)
+            z_bot_poly = np.minimum(z_prev_top, zb_l + t_p * (zb_r - zb_l))
+            col_m = mat_col_map.get(mname, "#64748b")
+            fig_m2d.add_trace(go.Scatter(
+                x=np.concatenate([xs_poly, xs_poly[::-1]]),
+                y=np.concatenate([z_prev_top, z_bot_poly[::-1]]),
+                fill="toself", fillcolor=col_m, opacity=0.35,
+                line=dict(color=col_m, width=1.2), name=f"Layer: {mname}",
+            ))
+            z_prev_top = z_bot_poly
+
+        # Garis Permukaan Lereng
+        fig_m2d.add_trace(go.Scatter(
+            x=sx_p, y=sz_p, mode="lines+markers",
+            line=dict(color="#f8fafc", width=3), marker=dict(size=5), name="Permukaan Lereng",
+        ))
+
+        # Piezometric Water Line
+        if len(m2d["water_df"]) >= 2:
+            wdf = m2d["water_df"]
+            fig_m2d.add_trace(go.Scatter(
+                x=wdf["X"], y=wdf["Z"], mode="lines",
+                line=dict(color="#38bdf8", width=2.2, dash="dashdot"), name="Muka Air Tanah",
+            ))
+
+        # Grid & Radius FoS Contours
+        if gr_res is not None and np.any(~np.isnan(gr_res["fos_grid"])):
+            fig_m2d.add_trace(go.Contour(
+                x=gr_res["xcs"], y=gr_res["zcs"], z=gr_res["fos_grid"],
+                colorscale="Jet_r", contours=dict(showlabels=True, labelfont=dict(size=10, color="white")),
+                colorbar=dict(title="FoS Grid", len=0.45, y=0.78), opacity=0.75, name="Kontur FoS",
+            ))
+
+        # Entry & Exit secondary arcs
+        if ee_res is not None:
+            for ti, arc in enumerate(ee_res.get("top_arcs", [])):
+                fig_m2d.add_trace(go.Scatter(
+                    x=arc["x_slip"], y=arc["z_slip"], mode="lines",
+                    line=dict(color="rgba(251,191,36,0.45)", width=1.3, dash="dot"),
+                    name="Kandidat Slip" if ti == 0 else None, showlegend=(ti == 0),
+                ))
+
+        # Critical Slip Surface + Slices
+        if best_m2d is not None:
+            xs_b, zs_b, zt_b = best_m2d["x_slip"], best_m2d["z_slip"], best_m2d["z_top"]
+            fig_m2d.add_trace(go.Scatter(
+                x=np.concatenate([xs_b, xs_b[::-1]]),
+                y=np.concatenate([zt_b, zs_b[::-1]]),
+                fill="toself", fillcolor="rgba(239,68,68,0.28)",
+                line=dict(color="rgba(239,68,68,0)"), name="Massa Longsor",
+            ))
+            fig_m2d.add_trace(go.Scatter(
+                x=xs_b, y=zs_b, mode="lines",
+                line=dict(color="#ef4444", width=3.5), name=f"Slip Kritis (Bishop={best_m2d['sf_bishop']:.3f})",
+            ))
+            # Gambar garis batas irisan vertikal tipis
+            sl_x, sl_y = [], []
+            for k in range(0, len(xs_b), max(1, len(xs_b) // 16)):
+                sl_x.extend([float(xs_b[k]), float(xs_b[k]), None])
+                sl_y.extend([float(zs_b[k]), float(zt_b[k]), None])
+            fig_m2d.add_trace(go.Scatter(
+                x=sl_x, y=sl_y, mode="lines", line=dict(color="rgba(255,255,255,0.25)", width=1),
+                showlegend=False,
+            ))
+            if "xc" in best_m2d and "zc" in best_m2d:
+                fig_m2d.add_trace(go.Scatter(
+                    x=[best_m2d["xc"]], y=[best_m2d["zc"]], mode="markers+text",
+                    marker=dict(color="#ef4444", size=11, symbol="cross"),
+                    text=[f"FoS {best_m2d['sf_bishop']:.3f}"], textposition="top center",
+                    name="Pusat Kritis",
+                ))
+
+        if bg_img is not None:
+            b64_img = base64.b64encode(bg_img.getvalue()).decode()
+            mime_i = "image/png" if bg_img.name.lower().endswith("png") else "image/jpeg"
+            fig_m2d.add_layout_image(dict(
+                source=f"data:{mime_i};base64,{b64_img}",
+                xref="x", yref="y", x=bg_x0, y=bg_z1,
+                sizex=max(1.0, bg_x1 - bg_x0), sizey=max(1.0, bg_z1 - bg_z0),
+                sizing="stretch", opacity=0.45, layer="below",
+            ))
+
+        fig_m2d.update_layout(
+            height=520, template="plotly_dark",
+            xaxis_title="Jarak X (m)", yaxis_title="Elevasi Z (m)",
+            yaxis=dict(scaleanchor="x", scaleratio=1.0),
+            margin=dict(l=10, r=10, t=15, b=10),
+        )
+        st.plotly_chart(fig_m2d, use_container_width=True)
+
+        if best_m2d is not None and len(best_m2d["slices_df"]) > 0:
+            with st.expander("📋 Detail Irisan (Slices) 2D Manual & Ekspor CSV"):
+                st.dataframe(best_m2d["slices_df"], use_container_width=True, height=210)
+                st.download_button(
+                    "📊 Download Slices 2D Manual (.CSV)",
+                    data=best_m2d["slices_df"].to_csv(index=False).encode("utf-8"),
+                    file_name="Manual_2D_Slices_Modul21.csv", mime="text/csv",
+                )
