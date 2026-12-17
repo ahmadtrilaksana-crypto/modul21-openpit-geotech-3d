@@ -214,6 +214,8 @@ def evaluate_2d_manual_slip(
     tc_water_pct: float = 0.0,
     pt_load_kn_m: float = 0.0,
     pt_load_x: float = 0.0,
+    surcharge_kpa: float = 0.0,
+    surcharge_x_range: tuple | None = None,
     support_enabled: bool = False,
     bolt_cap_kn: float = 150.0,
     bolt_spacing_m: float = 2.5,
@@ -284,6 +286,12 @@ def evaluate_2d_manual_slip(
     c_sl, phi_deg_sl, gam_sl = _lookup_layer_props(x_mid, z_bot_mid, x_s0, x_s1, materials_df, layers_df)
     tan_phi = np.tan(np.radians(phi_deg_sl))
     w_sl = gam_sl * h_mid * b
+
+    # Distributed Surcharge Load (kPa = kN/m^2) pada rentang X1..X2
+    if surcharge_kpa > 0.0 and surcharge_x_range is not None and len(x_mid) > 0:
+        sx_lo, sx_hi = float(min(surcharge_x_range)), float(max(surcharge_x_range))
+        in_sur = (x_mid >= sx_lo) & (x_mid <= sx_hi)
+        w_sl[in_sur] += float(surcharge_kpa) * b[in_sur]
 
     # Concentrated Point Load (kN/m) pada irisan terdekat pt_load_x
     if pt_load_kn_m > 0.0 and len(x_mid) > 0:
